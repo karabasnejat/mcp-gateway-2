@@ -1,4 +1,4 @@
-# 1) Yönetim UI'ı (React + Vite + Rare UI bileşenleri)
+# 1) Yönetim portalı (React + Vite, Akbank CodeWiki tasarım sistemi)
 FROM node:20-slim AS ui
 WORKDIR /ui
 COPY ui/package.json ui/package-lock.json ./

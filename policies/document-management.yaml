@@ -1,0 +1,16 @@
+# document-management politikası (sahibi: knowledge-team). Native MCP sunucusu (MCPFx).
+#
+# - İç dokümanlar tüm çalışanlara ve kayıtlı uygulamalara (grant'lerle) açık
+# - Doküman metnindeki serbest metin PII de maskelenir
+
+allow:
+  - actor_types: [agent]
+    has_app: true
+  - actor_types: [human]
+
+redaction:
+  enabled: true
+
+rate_limit:
+  requests_per_minute: 300
+  burst: 60

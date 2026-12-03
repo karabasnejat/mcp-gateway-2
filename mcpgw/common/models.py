@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-ServerKind = Literal["http", "grpc", "native", "thirdparty"]
+ServerKind = Literal["http", "grpc", "tchannel", "native", "thirdparty"]
 
 
 class ToolSpec(BaseModel):
@@ -28,6 +28,7 @@ class Rule(BaseModel):
     groups: list[str] | None = None  # çağıranın gruplarından en az biri
     subjects: list[str] | None = None  # açık sub listesi
     has_obo: bool | None = None  # agent bir kullanıcı adına mı çalışıyor
+    has_app: bool | None = None  # çağıran kayıtlı bir uygulama (GenAI Studio, AkbankGPT ...) adına mı
 
 
 class RateLimit(BaseModel):
@@ -77,7 +78,8 @@ class ServerSpec(BaseModel):
     upstream: str
     description: str = ""
     owner_team: str = ""
-    # Türe özgü runtime config. grpc: descriptor_set_b64 + descriptor_hash
+    tier: int = 2  # servis kritiklik seviyesi (0 = en kritik)
+    # Türe özgü runtime config. grpc: descriptor_set_b64 + descriptor_hash, tchannel: thrift_idl + idl_hash
     config: dict[str, Any] = Field(default_factory=dict)
     policy: Policy = Field(default_factory=Policy)
     tools: list[ToolSpec] = Field(default_factory=list)

@@ -4,12 +4,21 @@ x-app: &app
   environment: &env
     IDP_URL: http://idp:8001
     REGISTRY_URL: http://registry:8002
+    GATEWAY_URL: http://gateway:8080
+    REGISTRY_DB: /data/registry.db
+    # Akbank senaryosu backend'leri
+    CUSTOMER_HTTP_URL: http://customer-http:8103
+    CREDIT_TCHANNEL_ADDR: credit-tchannel:8104
+    DOCUMENT_NATIVE_URL: http://document-native:8203
+    # Uber referans senaryosu backend'leri
     USERS_HTTP_URL: http://users-http:8101
     TRIPS_GRPC_ADDR: trips-grpc:50051
     LOGS_NATIVE_URL: http://logs-native:8201
     JIRA_3P_URL: http://issues-3p:8202
-    GATEWAY_URL: http://gateway:8080
-    REGISTRY_DB: /data/registry.db
+    # Service mesh (Muttley)
+    MUTTLEY_HTTP_URL: http://muttley:8300
+    MUTTLEY_GRPC_ADDR: muttley:8301
+    MUTTLEY_TCHANNEL_ADDR: muttley:8302
 
 services:
   idp:
@@ -23,6 +32,24 @@ services:
     ports: ["8002:8002"]
     volumes: ["registry-data:/data"]
 
+  # ---------------------------------------------------------------- Akbank senaryosu
+  customer-http:
+    <<: *app
+    command: uvicorn mocks.customer_http.app:app --host 0.0.0.0 --port 8103
+    ports: ["8103:8103"]
+
+  credit-tchannel:
+    <<: *app
+    command: python -m mocks.credit_tchannel.server --port 8104
+    ports: ["8104:8104"]
+
+  document-native:
+    <<: *app
+    command: python -m mocks.document_native.server --port 8203
+    ports: ["8203:8203"]
+    depends_on: [registry]
+
+  # ---------------------------------------------------------------- Uber referans senaryosu
   users-http:
     <<: *app
     command: uvicorn mocks.users_http.app:app --host 0.0.0.0 --port 8101
@@ -45,6 +72,13 @@ services:
     ports: ["8202:8202"]
     depends_on: [idp]
 
+  # ---------------------------------------------------------------- mesh + data plane
+  muttley:
+    <<: *app
+    command: python -m mcpgw.muttley
+    ports: ["8300:8300", "8301:8301", "8302:8302"]
+    depends_on: [customer-http, credit-tchannel, users-http, trips-grpc]
+
   gateway:
     <<: *app
     command: uvicorn mcpgw.gateway.app:app --host 0.0.0.0 --port 8080
@@ -53,7 +87,7 @@ services:
       <<: *env
       OTEL_SERVICE_NAME: mcp-gateway
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
-    depends_on: [idp, registry, jaeger]
+    depends_on: [idp, registry, muttley, jaeger]
 
   # Gözlemlenebilirlik: trace'ler http://localhost:16686, metrikler http://localhost:9090
   jaeger:
@@ -68,6 +102,7 @@ services:
     ports: ["9090:9090"]
     depends_on: [gateway]
 
+  # AutoCrawler: Cadence workflow mock'u (cron + 'Scan now' sinyali)
   crawler:
     <<: *app
     command: python -m mcpgw.crawler.job
@@ -77,9 +112,9 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       CRAWLER_LLM_MODEL: ${CRAWLER_LLM_MODEL:-claude-opus-5-5}
       CRAWLER_INTERVAL: "30"
-    depends_on: [registry, users-http, trips-grpc, logs-native, issues-3p]
+    depends_on: [registry, customer-http, credit-tchannel, document-native, users-http, trips-grpc, logs-native, issues-3p]
 
-  # Tek seferlik: sahip onayını simüle eder (crawler'ın bulduğu seçili araçları açar)
+  # Tek seferlik: sahip onayını, uygulamaları ve grant'leri simüle eder
   seed:
     <<: *app
     command: python scripts/seed.py

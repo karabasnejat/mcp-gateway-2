@@ -155,6 +155,7 @@ async def main() -> None:
     await phase_access(alice)
     await phase6(alice)
     await phase7(alice)
+    await phase_akbank()
 
     print(f"\n{'ALL PASSED' if not failures else f'{len(failures)} FAILED'}")
     sys.exit(1 if failures else 0)
@@ -361,8 +362,8 @@ async def tool_descs(server: str, tok: str) -> dict[str, str]:
 
 
 async def phase5(alice: str) -> None:
-    maya = token(sub="maya", actor_type="human", groups=["identity-team"])  # users sahibi ekip
-    omer = token(sub="omer", actor_type="human", groups=["identity-team"])  # aynı ekipten ikinci kişi
+    maya = token(sub="maya", actor_type="human", groups=["identity-team", "mcp-developer"])  # users sahibi ekip
+    omer = token(sub="omer", actor_type="human", groups=["identity-team", "mcp-owner"])  # aynı ekipten ikinci kişi
     gw_version = lambda: httpx.get(f"{GW}/healthz").json()["config_version"]  # noqa: E731
 
     print("18) draft changes are not live until approved")
@@ -409,13 +410,19 @@ async def phase5(alice: str) -> None:
     check(r.status_code == 200 and r.json()["status"] == "rejected", f"#{p3} rejected")
     check((await tool_descs("users", alice))["search_users"] == "Search v2.", "rejected change never went live")
 
-    print("21) rollback")
-    v = gw_version()
+    print("21) rollback is a reviewed request too")
+    selin = token(sub="selin", actor_type="human", groups=["identity-team", "mcp-owner"])
+    r = httpx.post(f"{R}/v1/releases/{live0}/rollback", json={"message": "e2e rollback"}, headers=hdr(maya))
+    check(r.status_code == 403, f"a developer (no mcp-owner role) cannot request a rollback ({r.status_code})")
     r = httpx.post(f"{R}/v1/releases/{live0}/rollback", json={"message": "e2e rollback"}, headers=hdr(omer))
     body = r.json()
-    check(r.status_code == 201 and body["kind"] == "rollback" and body["rollback_of"] == live0,
-          f"rollback to #{live0} published as #{body.get('id')}")
-    check(wait_for_config_change(v), "gateway picked up the rollback")
+    check(r.status_code == 201 and body["kind"] == "rollback" and body["rollback_of"] == live0
+          and body["status"] == "pending", f"rollback to #{live0} requested as #{body.get('id')} (pending)")
+    r = httpx.post(f"{R}/v1/releases/{body['id']}/approve", headers=hdr(omer))
+    check(r.status_code == 403 and "four-eyes" in r.text, "requester cannot approve their own rollback")
+    v = gw_version()
+    r = httpx.post(f"{R}/v1/releases/{body['id']}/approve", headers=hdr(selin))
+    check(r.status_code == 200 and wait_for_config_change(v), "another owner approves -> gateway picked up the rollback")
     d = await tool_descs("users", alice)
     check(d["get_user"] == orig and d["search_users"] != "Search v2.", "descriptions are back to the old release")
     rels = {x["id"]: x for x in httpx.get(f"{R}/v1/releases").json()}
@@ -428,10 +435,10 @@ async def phase5(alice: str) -> None:
 
 async def phase_access(alice: str) -> None:
     """Kim MCP sunucusu kaydedebilir, kim yönetebilir, kim kullanabilir."""
-    maya = token(sub="maya", actor_type="human", groups=["identity-team"])
+    maya = token(sub="maya", actor_type="human", groups=["identity-team", "mcp-owner"])
     dev = token(sub="deniz", actor_type="human", groups=["payments-team"])  # rolü yok
     deniz = token(sub="deniz", actor_type="human", groups=["payments-team", "mcp-registrar"])
-    ece = token(sub="ece", actor_type="human", groups=["payments-team"])
+    ece = token(sub="ece", actor_type="human", groups=["payments-team", "mcp-owner"])
     logs_url = "http://127.0.0.1:8201/mcp"
 
     print("22) registry writes require identity, role and ownership")
@@ -502,7 +509,7 @@ async def phase_access(alice: str) -> None:
 
 
 async def phase6(alice: str) -> None:
-    ece = token(sub="ece", actor_type="human", groups=["payments-team"])
+    ece = token(sub="ece", actor_type="human", groups=["payments-team", "mcp-owner"])
 
     print("26) Omni MCP: one endpoint, incremental discovery, filtered by access")
     async with mcp_client("omni", alice) as c:
@@ -546,22 +553,22 @@ async def phase6(alice: str) -> None:
           f"response shrank {meta.get('bytes_before')} -> {meta.get('bytes_after')} bytes")
     check(not (res.meta or {}).get("io.mcpgw/redactions"), "projected-away PII is never even scanned")
 
-    print("28) gw CLI (Code Mode)")
+    print("28) aifx CLI (Code Mode)")
     import os
     import subprocess
     import tempfile
     env = {**os.environ, "MCPGW_TOKEN": alice, "PYTHONUTF8": "1"}
-    cli = [sys.executable, "-m", "mcpgw.cli"]
+    cli = [sys.executable, "-m", "mcpgw.aifx"]
     out = subprocess.run([*cli, "mcp", "list"], capture_output=True, text=True, env=env, timeout=60)
-    check(out.returncode == 0 and "trips" in out.stdout and "pay-logs" not in out.stdout, "gw mcp list")
+    check(out.returncode == 0 and "trips" in out.stdout and "pay-logs" not in out.stdout, "aifx mcp list")
     out = subprocess.run([*cli, "mcp", "search", "user profile"], capture_output=True, text=True, env=env, timeout=60)
-    check(out.returncode == 0 and "users.get_user" in out.stdout, "gw mcp search finds users.get_user")
+    check(out.returncode == 0 and "users.get_user" in out.stdout, "aifx mcp search finds users.get_user")
     path = os.path.join(tempfile.mkdtemp(), "trip.json")
     out = subprocess.run([*cli, "mcp", "call", "trips.get_trip", "--args", '{"trip_id":"t-41"}',
                           "--fields", "status,fare", "--out", path], capture_output=True, text=True, env=env, timeout=60)
     saved = json.loads(open(path, encoding="utf-8").read()) if out.returncode == 0 else {}
     check(saved == {"status": "COMPLETED", "fare": {"amount_minor": "9500", "currency": "TRY"}},
-          f"gw mcp call --fields --out writes a greppable file: {saved}")
+          f"aifx mcp call --fields --out writes a greppable file: {saved}")
     out = subprocess.run([*cli, "mcp", "call", "trips.cancel_trip", "--args", '{"trip_id":"t-42"}'],
                          capture_output=True, text=True, env=env, timeout=60)
     check(out.returncode != 0 and ("denied" in out.stderr or "unknown" in out.stderr), "CLI obeys the same policy")
@@ -611,6 +618,197 @@ async def phase7(alice: str) -> None:
     names = {s["name"] for s in httpx.get(f"{GW}/debug/traces", params={"trace_id": tid}).json()}
     check({"POST /{server}/mcp", "mcp.tools/call", "upstream.grpc"} <= names,
           f"gRPC path traced too, under the HTTP request span: {sorted(names)}")
+
+
+def persona(key: str) -> str:
+    from mcpgw.common.personas import BY_KEY, token_request
+    return token(**token_request(BY_KEY[key], ttl=900))
+
+
+def wait_access_change(old: int, timeout: float = 10) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if httpx.get(f"{GW}/healthz").json().get("access_version", 0) > old:
+            return True
+        time.sleep(0.3)
+    return False
+
+
+async def phase_akbank() -> None:
+    studio, gpt, credit_agent, other = (persona(k) for k in ("studio.agent", "gpt.agent", "credit.agent", "other.agent"))
+    dev, owner, admin_tok = persona("customer.dev"), persona("customer.owner"), persona("platform.admin")
+    gw_version = lambda: httpx.get(f"{GW}/healthz").json()["config_version"]  # noqa: E731
+
+    print("31) customer-management (REST) through Muttley, DLP masks TCKN/phone/e-mail/IBAN")
+    check(await tool_names("customer-management", studio) == ["get_customer_profile", "list_accounts", "search_customers"],
+          "GenAI Studio sees exactly its granted customer tools")
+    res = await call("customer-management", studio, "get_customer_profile", {"customer_id": "C001"})
+    sc = res.structured_content or {}
+    check(not res.is_error and sc.get("name") == "Ayşe Yılmaz" and sc.get("national_id") == "[REDACTED:national_id]"
+          and sc.get("phone") == "[REDACTED:phone]" and sc.get("email") == "[REDACTED:email]", "profile masked")
+    seen = httpx.get(f"{settings.CUSTOMER_HTTP_URL}/debug/last-caller").json()
+    check(seen.get("rpc-caller") == "mcp-gateway" and seen.get("x-caller-app") == "genai-studio"
+          and seen.get("x-caller-sub") == "studio.agent", f"backend saw the call via Muttley with identity {seen}")
+    res = await call("customer-management", studio, "list_accounts", {"customer_id": "C001"})
+    check("TR33" not in res.content[0].text and "[REDACTED:iban]" in res.content[0].text, "IBAN masked")
+    mesh = httpx.get("http://127.0.0.1:8300/debug/routes").json()
+    hits = {(x["service"], x["protocol"]): x["count"] for x in mesh["requests"]}
+    check(hits.get(("customer-management", "http"), 0) >= 2 and hits.get(("trips", "grpc"), 0) >= 1,
+          f"Muttley routed REST and gRPC by service name {hits}")
+
+    print("32) credit-management: Thrift IDL -> tools, JSON <-> Thrift binary over TChannel")
+    srv = httpx.get(f"{R}/v1/servers/credit-management").json()
+    tools = {t["name"]: t for t in srv["tools"]}
+    check(srv["kind"] == "tchannel" and "thrift_idl" in srv["config_keys"] and srv["tier"] == 1,
+          "registered as tchannel with Thrift IDL, tier 1")
+    check(set(tools) == {"get_credit_history", "get_credit_score", "list_loans", "submit_loan_application"}
+          and not tools["submit_loan_application"]["enabled"], "4 tools from IDL, mutating one stays disabled")
+    check(tools["list_loans"]["input_schema"]["properties"]["status"].get("enum") == ["ACTIVE", "CLOSED", "OVERDUE"],
+          "Thrift enum -> JSON Schema enum")
+    res = await call("credit-management", credit_agent, "get_credit_history", {"customerId": "C002"})
+    sc = res.structured_content or {}
+    check(not res.is_error and sc.get("totalOutstanding", {}).get("amountMinor") == 4800000
+          and sc["records"][1]["status"] == "OVERDUE", "get_credit_history decoded (i64, enum names, nested lists)")
+    res = await call("credit-management", credit_agent, "get_credit_score", {"customerId": "C999"})
+    check(res.is_error and "NotFound" in res.content[0].text, "Thrift exception -> isError with its IDL name")
+    res = await call("credit-management", credit_agent, "list_loans", {"customerId": "C001", "status": "BOGUS"})
+    check(res.is_error and "invalid arguments" in res.content[0].text, "bad enum value rejected before the wire")
+    res = await call("credit-management", credit_agent, "get_credit_history",
+                     {"customerId": "C001", "_fields": ["customerName", "records[].loanId"]})
+    check(res.structured_content == {"customerName": "Ayşe Yılmaz", "records": [{"loanId": "L-10021"}, {"loanId": "L-10022"}]},
+          f"projection works on Thrift results too: {res.structured_content}")
+
+    print("33) document-management: native MCP via MCPFx heartbeat metric")
+    hbs = {h["name"]: h for h in httpx.get(f"{R}/v1/heartbeats", params={"max_age": 30}).json()}
+    check(hbs.get("document-management", {}).get("framework", "").startswith("mcpfx/"), "MCPFx heartbeat metric is fresh")
+    doc = httpx.get(f"{R}/v1/servers/document-management").json()
+    check(doc["kind"] == "native" and doc["source"] == "heartbeat", "discovered as native proxy server")
+    res = await call("document-management", gpt, "search_documents", {"query": "kvkk maskeleme"})
+    sc = res.structured_content or {}
+    check(not res.is_error and sc.get("items", [{}])[0].get("doc_id") == "DOC-103" and sc.get("served_for") == "gpt.agent",
+          "AkbankGPT searches documents, identity reaches the native server")
+    res = await call("document-management", studio, "get_document", {"doc_id": "DOC-103"})
+    check("10000000146" not in res.content[0].text and "[REDACTED:national_id]" in res.content[0].text,
+          "free-text TCKN in a document is masked")
+
+    print("34) application x tool grants (default deny, revoke takes effect on the next call)")
+    check(await tool_names("customer-management", other) == [], "Other Team agent sees no tools")
+    res = await call("customer-management", other, "get_customer_profile", {"customer_id": "C001"})
+    check(res.is_error and "no grant" in res.content[0].text, "...and its call is denied (no grant)")
+    res = await call("customer-management", gpt, "get_customer_profile", {"customer_id": "C001"})
+    check(res.is_error and "access denied" in res.content[0].text, "AkbankGPT has no customer grant -> denied")
+    r = httpx.put(f"{R}/v1/applications/genai-studio/grants", headers=hdr(dev),
+                  json={"server": "customer-management", "tool": "list_accounts", "allowed": False})
+    check(r.status_code == 403, "only platform admins change grants")
+    av = httpx.get(f"{GW}/healthz").json()["access_version"]
+    httpx.put(f"{R}/v1/applications/genai-studio/grants", headers=hdr(admin_tok),
+              json={"server": "customer-management", "tool": "list_accounts", "allowed": False}).raise_for_status()
+    res = await call("customer-management", studio, "list_accounts", {"customer_id": "C001"})
+    check(res.is_error and "no grant" in res.content[0].text, "revoked grant: the very next call is denied")
+    check(wait_access_change(av) and "list_accounts" not in await tool_names("customer-management", studio),
+          "...and the tool disappears from tools/list")
+    httpx.put(f"{R}/v1/applications/genai-studio/grants", headers=hdr(admin_tok),
+              json={"server": "customer-management", "tool": "list_accounts", "allowed": True}).raise_for_status()
+    res = await call("customer-management", studio, "list_accounts", {"customer_id": "C002"})
+    check(not res.is_error, "re-granted -> allowed again")
+
+    print("35) maker / checker on the Customer Team")
+    new_desc = "Retrieve a customer's profile by customer number (e.g. C001): segment, branch, contact (masked)."
+    rput(f"{R}/v1/servers/customer-management/tools/get_customer_profile/override",
+         json={"description": new_desc}, headers=hdr(dev)).raise_for_status()
+    r = httpx.post(f"{R}/v1/releases", json={"message": "better description"}, headers=hdr(dev))
+    pid = r.json().get("id")
+    check(r.status_code == 201 and r.json()["servers"] == ["customer-management"], f"customer.dev opens change #{pid}")
+    r = httpx.post(f"{R}/v1/releases/{pid}/approve", headers=hdr(dev))
+    check(r.status_code == 403, "developer cannot approve (own request, no owner role)")
+    r = httpx.post(f"{R}/v1/releases/{pid}/approve", headers=hdr(admin_tok))
+    check(r.status_code == 403 and "cannot bypass" in r.text, "platform admin cannot bypass owner approval")
+    v = gw_version()
+    r = httpx.post(f"{R}/v1/releases/{pid}/approve", headers=hdr(owner))
+    check(r.status_code == 200 and wait_for_config_change(v), "customer.owner approves -> live without restart")
+    check((await tool_descs("customer-management", studio)).get("get_customer_profile") == new_desc,
+          "gateway serves the approved v2 description")
+    rput(f"{R}/v1/servers/customer-management/tools/get_customer_profile/override",
+         json={"description": None}, headers=hdr(dev)).raise_for_status()
+    p = httpx.post(f"{R}/v1/releases", json={"message": "revert"}, headers=hdr(dev)).json()["id"]
+    httpx.post(f"{R}/v1/releases/{p}/approve", headers=hdr(owner)).raise_for_status()
+
+    print("36) Tool Builder + lifecycle status (disabled -> draft -> pending -> published)")
+    status = lambda name: next((t["status"] for t in httpx.get(f"{R}/v1/tools").json()  # noqa: E731
+                                if t["server"] == "customer-management" and t["name"] == name), None)
+    tb = {"name": "get_customer_segment", "description": "Get the segment of a customer (Retail, Private, SME).",
+          "method": "GET", "path": "/customers/{customer_id}",
+          "input_schema": {"type": "object", "properties": {"customer_id": {"type": "string"}}, "required": ["customer_id"]}}
+    r = httpx.post(f"{R}/v1/servers/customer-management/tools", json=tb, headers=hdr(dev))
+    if r.status_code == 409:  # tekrar çalıştırma
+        r = httpx.get(f"{R}/v1/servers/customer-management")
+    check(r.status_code in (200, 201) and status("get_customer_segment") == "disabled", "builder tool created disabled")
+    httpx.post(f"{R}/v1/servers/customer-management/tools/get_customer_segment/enable", headers=hdr(dev)).raise_for_status()
+    check(status("get_customer_segment") == "draft", "enabled in draft -> status draft")
+    p = httpx.post(f"{R}/v1/releases", json={"message": "new tool"}, headers=hdr(dev)).json()["id"]
+    check(status("get_customer_segment") == "pending", f"change request #{p} -> status pending")
+    v = gw_version()
+    httpx.post(f"{R}/v1/releases/{p}/approve", headers=hdr(owner)).raise_for_status()
+    wait_for_config_change(v)
+    check(status("get_customer_segment") == "published", "approved -> status published")
+    from mcpgw.crawler.enrich import Enricher
+    from mcpgw.crawler.job import run_once
+    await asyncio.to_thread(run_once, Enricher())
+    t = next(t for t in httpx.get(f"{R}/v1/servers/customer-management").json()["tools"] if t["name"] == "get_customer_segment")
+    check(t["enabled"] and t["origin"] == "builder", "re-crawl does not retire a builder tool")
+    httpx.post(f"{R}/v1/servers/customer-management/tools/get_customer_segment/disable", headers=hdr(dev)).raise_for_status()
+    p = httpx.post(f"{R}/v1/releases", json={"message": "remove builder tool"}, headers=hdr(dev)).json()["id"]
+    httpx.post(f"{R}/v1/releases/{p}/approve", headers=hdr(owner)).raise_for_status()
+
+    print("37) emergency disable (immediate) and re-enable through review")
+    v = gw_version()
+    r = httpx.post(f"{R}/v1/servers/document-management/emergency-disable", json={"reason": "e2e drill"}, headers=hdr(dev))
+    check(r.status_code == 403, "a developer of another team cannot emergency-disable")
+    r = httpx.post(f"{R}/v1/servers/document-management/emergency-disable", json={"reason": "e2e drill"},
+                   headers=hdr(admin_tok))
+    check(r.status_code == 201 and r.json()["kind"] == "emergency" and wait_for_config_change(v),
+          "platform admin pulls document-management out of the live config")
+    r = httpx.post(f"{GW}/document-management/mcp", headers=hdr(gpt), json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    check(r.status_code == 404, f"endpoint gone right away ({r.status_code})")
+    httpx.post(f"{R}/v1/servers/document-management/enable", headers=hdr(admin_tok)).raise_for_status()
+    p = httpx.post(f"{R}/v1/releases", json={"message": "re-enable"}, headers=hdr(admin_tok)).json()["id"]
+    v = gw_version()
+    r = httpx.post(f"{R}/v1/releases/{p}/approve", headers=hdr(persona("knowledge.owner")))
+    check(r.status_code == 200 and wait_for_config_change(v), "re-enabled after the owning team approved")
+
+    print("38) AutoCrawler as a Cadence workflow ('Scan now' signal)")
+    runs = httpx.get(f"{R}/v1/discovery/runs").json()["runs"]
+    types = {e["type"] for e in runs[0]["history"]} if runs else set()
+    check(runs and {"WorkflowExecutionStarted", "ActivityTaskCompleted", "WorkflowExecutionCompleted"} <= types,
+          f"workflow history recorded ({len(runs[0]['history']) if runs else 0} events)")
+    acts = {e.get("activity") for e in runs[0]["history"]} if runs else set()
+    check({"ScanIDLRegistry", "QueryHeartbeatMetrics", "FetchIDL", "EnrichAndUpsertTools"} <= acts, "Uber's activities")
+    last = runs[0]["id"] if runs else 0
+    httpx.post(f"{R}/v1/discovery/scan", headers=hdr(dev)).raise_for_status()
+    deadline, got = time.time() + 40, None
+    while time.time() < deadline and not got:
+        got = next((x for x in httpx.get(f"{R}/v1/discovery/runs").json()["runs"]
+                    if x["id"] > last and x["trigger"] == "signal"), None)
+        time.sleep(0.5)
+    check(got is not None and got["history"][1]["type"] == "WorkflowExecutionSignaled",
+          "'Scan now' signal started a new run")
+
+    print("39) audit trail")
+    actions = {a["action"] for a in httpx.get(f"{R}/v1/audit", params={"limit": 500}).json()}
+    check({"GRANT", "REVOKE", "CHANGE_REQUESTED", "RELEASE_PUBLISHED", "EMERGENCY_DISABLE", "TOOL_CREATED_DRAFT",
+           "DISCOVERY_SCAN_REQUESTED"} <= actions, "control-plane actions are audited")
+    calls = httpx.get(f"{GW}/debug/audit", params={"limit": 100}).json()
+    check(any(c["app"] == "other-app" and c["outcome"] == "denied" for c in calls)
+          and all("latency_ms" in c for c in calls), "data-plane calls audited with application, outcome and latency")
+
+    print("40) aifx as an application agent")
+    import os
+    import subprocess
+    env = {**os.environ, "AIFX_TOKEN": credit_agent, "PYTHONUTF8": "1"}
+    out = subprocess.run([sys.executable, "-m", "mcpgw.aifx", "mcp", "search", "credit history"],
+                         capture_output=True, text=True, env=env, timeout=60)
+    check(out.returncode == 0 and "credit-management.get_credit_history" in out.stdout
+          and "document-management" not in out.stdout, "aifx search only shows granted tools")
 
 
 if __name__ == "__main__":

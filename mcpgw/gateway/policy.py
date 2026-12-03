@@ -30,6 +30,8 @@ def _matches(rule: Rule, c: Caller) -> bool:
         return False
     if rule.has_obo is not None and bool(c.obo) != rule.has_obo:
         return False
+    if rule.has_app is not None and bool(c.app) != rule.has_app:
+        return False
     return True
 
 

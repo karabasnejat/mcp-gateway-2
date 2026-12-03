@@ -9,7 +9,10 @@ Token claim'leri:
   groups      ABAC için gruplar
   obo         agent bir kullanıcı adına çalışıyorsa o kullanıcının id'si (on-behalf-of)
 
-Faz 4'te buraya RFC 8693 token exchange (3P sunucular için) eklenecek.
+  app         agent hangi kayıtlı uygulama adına çalışıyor (genai-studio, akbankgpt ...); gateway
+              uygulama x araç grant'lerini buna göre uygular
+
+POST /token-exchange: RFC 8693 token exchange (3P sunucular için).
 """
 
 import json
@@ -36,6 +39,7 @@ class TokenRequest(BaseModel):
     actor_type: Literal["human", "service", "agent"] = "human"
     groups: list[str] = Field(default_factory=list)
     on_behalf_of: str | None = None
+    app: str | None = None  # agent'ın bağlı olduğu kayıtlı uygulama (client application)
     ttl_seconds: int = 3600
 
 
@@ -54,6 +58,8 @@ def issue_token(req: TokenRequest) -> dict:
     }
     if req.on_behalf_of:
         claims["obo"] = req.on_behalf_of
+    if req.app:
+        claims["app"] = req.app
     token = jwt.encode(claims, _KEY, algorithm="RS256", headers={"kid": _KID})
     return {"access_token": token, "token_type": "Bearer", "expires_in": req.ttl_seconds}
 
@@ -92,7 +98,7 @@ def token_exchange(req: ExchangeRequest) -> dict:
     except jwt.PyJWTError as e:
         raise HTTPException(400, {"error": "invalid_request", "detail": f"subject_token: {e}"}) from e
     now = int(time.time())
-    claims = {k: sub_claims[k] for k in ("actor_type", "groups") if k in sub_claims}
+    claims = {k: sub_claims[k] for k in ("actor_type", "groups", "app") if k in sub_claims}
     if sub_claims.get("obo"):
         # Delegation: konu (sub) son kullanıcıdır; agent ve gateway aktör zincirinde (act) yer alır
         claims["sub"] = sub_claims["obo"]

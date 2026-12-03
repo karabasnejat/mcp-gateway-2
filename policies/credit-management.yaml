@@ -1,0 +1,22 @@
+# credit-management politikası (sahibi: credit-team).
+#
+# - Kayıtlı uygulamalar adına çalışan agent'lar (grant'lerle sınırlı) ve Credit Platform ekibi okuyabilir
+# - Kredi başvurusu oluşturma (yazma) agent'lara kapalı, tool-level deny ile
+
+allow:
+  - actor_types: [agent]
+    has_app: true
+  - actor_types: [human]
+    groups: [credit-team]
+
+tools:
+  submit_loan_application:
+    deny:
+      - actor_types: [agent]
+
+redaction:
+  enabled: true
+
+rate_limit:
+  requests_per_minute: 120
+  burst: 30

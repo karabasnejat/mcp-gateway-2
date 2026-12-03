@@ -27,7 +27,13 @@ from mcpgw.common import settings
 from mcpgw.common.models import Policy, ServerKind
 from mcpgw.registry import authz
 from mcpgw.registry.authz import principal
-from mcpgw.registry.db import Heartbeat, Server, Tool, _now, bump_version, engine, init_db
+from mcpgw.common.personas import BY_KEY, token_request
+from mcpgw.registry.access import apps_for_server
+from mcpgw.registry.access import router as access_router
+from mcpgw.registry.console import router as console_router
+from mcpgw.registry.db import Heartbeat, Server, Tool, _now, audit, bump_version, engine, init_db
+from mcpgw.registry.discovery import router as discovery_router
+from mcpgw.registry.releases import effective_tool, live_release
 from mcpgw.registry.releases import router as releases_router
 
 
@@ -55,6 +61,7 @@ class ServerUpsert(BaseModel):
     upstream: str
     description: str = ""
     owner_team: str = ""
+    tier: int = Field(default=2, ge=0, le=5)
     config: dict[str, Any] = Field(default_factory=dict)
     source: Literal["catalog", "heartbeat", "manual"] = "catalog"
 
@@ -67,6 +74,7 @@ class RegisterIn(BaseModel):
     upstream: str = Field(pattern=r"^https?://")
     owner_team: str
     description: str = ""
+    tier: int = Field(default=3, ge=0, le=5)
     audience: str | None = None  # thirdparty için token exchange audience'ı
     allowed_groups: list[str] | None = None  # varsayılan: yalnızca owner_team
 
@@ -85,7 +93,10 @@ class OverrideIn(BaseModel):
 
 def _tool_out(t: Tool) -> dict:
     out = t.model_dump(exclude={"server_id"})
-    out["effective_description"] = t.description_override or t.description
+    eff = effective_tool(t)
+    out["effective_description"] = eff["description"]
+    out["effective_input_schema"] = eff["input_schema"]
+    out["effective_binding"] = eff["binding"]
     return out
 
 
@@ -95,6 +106,10 @@ def _server_out(s: Session, srv: Server, *, include_config: bool = False) -> dic
     if not include_config:
         out["config_keys"] = sorted(srv.config or {})  # base64 descriptor'ı listede taşımayalım
         out["audience"] = (srv.config or {}).get("audience")
+        out["idl_hash"] = (srv.config or {}).get("idl_hash") or (srv.config or {}).get("descriptor_hash")
+    live = live_release(s)
+    out["live"] = any(x["name"] == srv.name for x in live.snapshot.get("servers", []))
+    out["agents"] = apps_for_server(s, srv.name)
     return {**out, "tools": [_tool_out(t) for t in tools]}
 
 
@@ -144,9 +159,11 @@ def me(claims: dict = Depends(principal)) -> dict:
 
 
 class DevLoginIn(BaseModel):
-    sub: str = Field(pattern=r"^[a-z][a-z0-9._-]{1,40}$")
+    persona: str | None = None  # /v1/personas'taki bir anahtar; verilirse diğer alanlar yok sayılır
+    sub: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9._-]{1,40}$")
     groups: list[str] = Field(default_factory=list)
     actor_type: Literal["human", "service", "agent"] = "human"
+    app: str | None = None
 
 
 @app.post("/v1/dev/token")
@@ -158,7 +175,16 @@ def dev_token(body: DevLoginIn) -> dict:
     """
     if not settings.REGISTRY_DEV_LOGIN:
         raise HTTPException(404, "dev login disabled")
-    r = httpx.post(f"{settings.IDP_URL}/token", timeout=5, json={**body.model_dump(), "ttl_seconds": 8 * 3600})
+    if body.persona:
+        p = BY_KEY.get(body.persona)
+        if p is None:
+            raise HTTPException(404, f"unknown persona '{body.persona}'")
+        req = token_request(p)
+    elif body.sub:
+        req = {**body.model_dump(exclude={"persona"}, exclude_none=True), "ttl_seconds": 8 * 3600}
+    else:
+        raise HTTPException(422, "persona or sub is required")
+    r = httpx.post(f"{settings.IDP_URL}/token", timeout=5, json=req)
     r.raise_for_status()
     return {"access_token": r.json()["access_token"]}
 
@@ -190,9 +216,10 @@ def register_server(body: RegisterIn, claims: dict = Depends(principal), s: Sess
     if body.kind == "thirdparty" and not body.audience:
         raise HTTPException(422, "thirdparty servers need an 'audience' for token exchange")
     srv = Server(name=body.name, kind=body.kind, upstream=body.upstream, description=body.description,
-                 owner_team=body.owner_team, source="manual", created_by=claims["sub"],
+                 owner_team=body.owner_team, source="manual", created_by=claims["sub"], tier=body.tier,
                  config={"audience": body.audience} if body.audience else {},
                  policy=owner_only_policy(body.allowed_groups or [body.owner_team]))
+    audit(s, claims["sub"], "SERVER_REGISTERED", body.name, kind=body.kind, owner_team=body.owner_team)
     _save(s, srv, True)
     return _server_out(s, srv)
 
@@ -222,7 +249,10 @@ def upsert_server(name: str, body: ServerUpsert, claims: dict = Depends(principa
 def _set_server_enabled(name: str, enabled: bool, claims: dict, s: Session) -> dict:
     srv = _get_server(s, name)
     authz.require_manage(claims, srv.owner_team, f"{'enable' if enabled else 'disable'} '{name}'")
-    _save(s, srv, _apply(srv, {"enabled": enabled}))
+    changed = _apply(srv, {"enabled": enabled})
+    if changed:
+        audit(s, claims["sub"], "SERVER_ENABLED_DRAFT" if enabled else "SERVER_DISABLED_DRAFT", name)
+    _save(s, srv, changed)
     return _server_out(s, srv)
 
 
@@ -231,7 +261,10 @@ def put_policy(name: str, body: Policy, claims: dict = Depends(principal), s: Se
     """Sunucunun erişim/redaction/rate-limit politikasını yazar (şema Policy ile doğrulanır)."""
     srv = _get_server(s, name)
     authz.require_manage(claims, srv.owner_team, f"change the policy of '{name}'")
-    _save(s, srv, _apply(srv, {"policy": body.model_dump(exclude_none=True)}))
+    changed = _apply(srv, {"policy": body.model_dump(exclude_none=True)})
+    if changed:
+        audit(s, claims["sub"], "POLICY_CHANGED_DRAFT", name)
+    _save(s, srv, changed)
     return _server_out(s, srv)
 
 
@@ -270,7 +303,69 @@ def override_description(name: str, tool: str, body: OverrideIn, claims: dict = 
     srv = _get_server(s, name)
     authz.require_manage(claims, srv.owner_team, f"edit descriptions of '{name}'")
     t = _get_tool(s, srv, tool)
-    _save(s, t, _apply(t, {"description_override": body.description or None}))
+    changed = _apply(t, {"description_override": body.description or None})
+    if changed:
+        audit(s, claims["sub"], "DESCRIPTION_EDITED_DRAFT", f"{name}.{tool}")
+    _save(s, t, changed)
+    return _tool_out(t)
+
+
+class ToolConfigIn(BaseModel):
+    """Araç yapılandırması JSON editörü (Uber Figure 4). None alanlar override'ı kaldırır."""
+
+    description: str | None = None
+    input_schema: dict[str, Any] | None = None
+    binding: dict[str, Any] | None = None
+
+
+@app.put("/v1/servers/{name}/tools/{tool}/config")
+def edit_tool_config(name: str, tool: str, body: ToolConfigIn, claims: dict = Depends(principal),
+                     s: Session = Depends(db)) -> dict:
+    """Sahibin araç tanımı düzenlemesi (açıklama, giriş şeması, binding). Draft'a yazılır, crawler ezmez."""
+    srv = _get_server(s, name)
+    authz.require_manage(claims, srv.owner_team, f"edit tools of '{name}'")
+    t = _get_tool(s, srv, tool)
+    if body.input_schema is not None and body.input_schema.get("type") != "object":
+        raise HTTPException(422, "input_schema must be a JSON Schema with type 'object'")
+    overrides = {k: v for k, v in {"input_schema": body.input_schema, "binding": body.binding}.items() if v}
+    changed = _apply(t, {"description_override": body.description or None, "overrides": overrides})
+    if changed:
+        audit(s, claims["sub"], "TOOL_CONFIG_EDITED_DRAFT", f"{name}.{tool}", fields=sorted(
+            k for k, v in body.model_dump().items() if v is not None))
+    _save(s, t, changed)
+    return _tool_out(t)
+
+
+class BuilderIn(BaseModel):
+    """Tool Builder: mevcut bir REST API operasyonunu kod yazmadan MCP aracına çevirir."""
+
+    name: str = Field(pattern=r"^[a-z][a-z0-9_]{1,63}$")
+    description: str
+    method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"] = "GET"
+    path: str = Field(pattern=r"^/")
+    input_schema: dict[str, Any] = Field(default_factory=lambda: {"type": "object", "properties": {}})
+    query_params: list[str] = Field(default_factory=list)
+    body_params: list[str] | None = None
+
+
+@app.post("/v1/servers/{name}/tools", status_code=201)
+def build_tool(name: str, body: BuilderIn, claims: dict = Depends(principal), s: Session = Depends(db)) -> dict:
+    srv = _get_server(s, name)
+    authz.require_manage(claims, srv.owner_team, f"add tools to '{name}'")
+    if srv.kind != "http":
+        raise HTTPException(422, f"Tool Builder maps REST operations; '{name}' is a {srv.kind} server")
+    if s.exec(select(Tool).where(Tool.server_id == srv.id, Tool.name == body.name)).first():
+        raise HTTPException(409, f"tool '{name}.{body.name}' already exists")
+    if body.input_schema.get("type") != "object":
+        raise HTTPException(422, "input_schema must be a JSON Schema with type 'object'")
+    binding: dict[str, Any] = {"method": body.method, "path": body.path, "query_params": body.query_params,
+                               "timeout": 10}
+    if body.body_params is not None:
+        binding["body_params"] = body.body_params
+    t = Tool(server_id=srv.id, name=body.name, description=body.description, description_source="builder",
+             input_schema=body.input_schema, binding=binding, origin="builder", enabled=False)
+    audit(s, claims["sub"], "TOOL_CREATED_DRAFT", f"{name}.{body.name}", method=body.method, path=body.path)
+    _save(s, t, True)
     return _tool_out(t)
 
 
@@ -280,7 +375,11 @@ def _set_tool_enabled(name: str, tool: str, enabled: bool, claims: dict, s: Sess
     if not (not enabled and authz.is_crawler(claims)):
         authz.require_manage(claims, srv.owner_team, f"{'enable' if enabled else 'disable'} tools of '{name}'")
     t = _get_tool(s, srv, tool)
-    _save(s, t, _apply(t, {"enabled": enabled}))
+    changed = _apply(t, {"enabled": enabled})
+    if changed:
+        audit(s, claims["sub"], "TOOL_ENABLED_DRAFT" if enabled else
+              ("TOOL_RETIRED" if authz.is_crawler(claims) else "TOOL_DISABLED_DRAFT"), f"{name}.{tool}")
+    _save(s, t, changed)
     return _tool_out(t)
 
 
@@ -297,10 +396,14 @@ def disable_tool(name: str, tool: str, claims: dict = Depends(principal), s: Ses
 # ---------- heartbeat (native MCP sunucuları) ----------
 
 class HeartbeatIn(BaseModel):
+    """MCPFx heartbeat metriği."""
+
     name: str = Field(pattern=NAME_PATTERN)
     url: str
     owner_team: str = ""
     description: str = ""
+    tier: int = Field(default=2, ge=0, le=5)
+    framework: str = ""
 
 
 @app.post("/v1/heartbeats", status_code=204)
@@ -343,6 +446,9 @@ def list_heartbeats(max_age: float | None = None, s: Session = Depends(db)) -> l
 # ---------- yönetişim + data plane'e yayın (mcpgw/registry/releases.py) ----------
 
 app.include_router(releases_router)
+app.include_router(access_router)
+app.include_router(discovery_router)
+app.include_router(console_router)
 
 
 # ---------- yönetim UI'ı (ui/ altındaki React uygulamasının build çıktısı) ----------

@@ -14,6 +14,7 @@ from urllib.parse import quote
 
 import httpx
 
+from mcpgw.common import settings
 from mcpgw.common.models import ServerSpec, ToolSpec
 from mcpgw.gateway.auth import Caller
 from mcpgw.gateway.results import tool_result
@@ -42,9 +43,16 @@ async def invoke(client: httpx.AsyncClient, server: ServerSpec, tool: ToolSpec, 
     elif method in ("POST", "PUT", "PATCH"):
         body = rest or None
 
+    headers = caller.propagation_headers()
+    if settings.GW_VIA_MUTTLEY:
+        # Uber'deki gibi: backend'e doğrudan değil, service mesh (Muttley) üzerinden; hedef servis adından çözülür
+        base = settings.MUTTLEY_HTTP_URL
+        headers.update({"Rpc-Service": server.name, "Rpc-Caller": "mcp-gateway", "Rpc-Procedure": f"{method} {b['path']}"})
+    else:
+        base = server.upstream
     try:
-        r = await client.request(method, server.upstream.rstrip("/") + path, params=query, json=body,
-                                 headers=caller.propagation_headers(), timeout=b.get("timeout", 10))
+        r = await client.request(method, base.rstrip("/") + path, params=query, json=body,
+                                 headers=headers, timeout=b.get("timeout", 10))
     except httpx.HTTPError as e:
         return tool_result(f"upstream '{server.name}' unreachable: {type(e).__name__}", is_error=True)
 

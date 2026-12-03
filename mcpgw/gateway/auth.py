@@ -26,6 +26,7 @@ class Caller:
     actor_type: str  # human | service | agent
     groups: list[str] = field(default_factory=list)
     obo: str | None = None  # agent kimin adına çalışıyor
+    app: str | None = None  # agent hangi kayıtlı uygulama adına (genai-studio, akbankgpt ...)
     token: str | None = None
     request_id: str = field(default_factory=lambda: uuid.uuid4().hex)
 
@@ -34,6 +35,8 @@ class Caller:
         h = {"x-caller-sub": self.sub, "x-actor-type": self.actor_type, "x-request-id": self.request_id}
         if self.obo:
             h["x-on-behalf-of"] = self.obo
+        if self.app:
+            h["x-caller-app"] = self.app
         if self.groups:
             h["x-caller-groups"] = ",".join(self.groups)
         return inject_headers(h)  # W3C traceparent: gateway ve backend aynı trace'te
@@ -87,4 +90,5 @@ class Authenticator:
         except jwt.PyJWTError as e:
             raise AuthError(f"invalid token: {e}") from e
         return Caller(sub=claims["sub"], actor_type=claims.get("actor_type", "human"),
-                      groups=list(claims.get("groups", [])), obo=claims.get("obo"), token=token)
+                      groups=list(claims.get("groups", [])), obo=claims.get("obo"), app=claims.get("app"),
+                      token=token)

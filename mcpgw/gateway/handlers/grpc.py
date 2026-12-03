@@ -14,6 +14,7 @@ import grpc
 import httpx
 from google.protobuf import json_format
 
+from mcpgw.common import settings
 from mcpgw.common.models import ServerSpec, ToolSpec
 from mcpgw.common.protos import ProtoBundle
 from mcpgw.gateway.auth import Caller
@@ -57,14 +58,19 @@ async def invoke(client: httpx.AsyncClient, server: ServerSpec, tool: ToolSpec, 
     except json_format.ParseError as e:
         return tool_result(f"invalid arguments for {m.input_type.name}: {e}", is_error=True)
 
-    call = _channel(server.upstream).unary_unary(
+    metadata = caller.propagation_headers()
+    if settings.GW_VIA_MUTTLEY:  # service mesh üzerinden; Muttley hedefi servis adından çözer
+        target = settings.MUTTLEY_GRPC_ADDR
+        metadata.update({"rpc-service": server.name, "rpc-caller": "mcp-gateway"})
+    else:
+        target = server.upstream
+    call = _channel(target).unary_unary(
         f"/{m.containing_service.full_name}/{m.name}",
         request_serializer=lambda msg: msg.SerializeToString(),
         response_deserializer=resp_cls.FromString,
     )
     try:
-        resp = await call(req, timeout=tool.binding.get("timeout", 10),
-                          metadata=tuple(caller.propagation_headers().items()))
+        resp = await call(req, timeout=tool.binding.get("timeout", 10), metadata=tuple(metadata.items()))
     except grpc.aio.AioRpcError as e:
         return tool_result(f"upstream gRPC error {e.code().name}: {e.details()}", is_error=True)
 

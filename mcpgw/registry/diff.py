@@ -9,12 +9,12 @@ Büyük/opak alanlar (descriptor_set_b64) diff'te hash'leriyle temsil edilir.
 
 from typing import Any
 
-_SERVER_FIELDS = ("kind", "upstream", "description", "owner_team", "policy", "config")
+_SERVER_FIELDS = ("kind", "upstream", "description", "owner_team", "tier", "policy", "config")
 _TOOL_FIELDS = ("description", "input_schema", "binding")
 
 
 def _config_view(cfg: dict) -> dict:
-    return {k: v for k, v in (cfg or {}).items() if k != "descriptor_set_b64"}
+    return {k: v for k, v in (cfg or {}).items() if k not in ("descriptor_set_b64", "thrift_idl")}
 
 
 def _server_view(s: dict) -> dict:

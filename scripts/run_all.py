@@ -27,10 +27,17 @@ def uvicorn(module: str, port: int) -> list[str]:
 SERVICES = [
     ("idp", uvicorn("mcpgw.idp.app:app", 8001), ("http", 8001)),
     ("registry", uvicorn("mcpgw.registry.app:app", 8002), ("http", 8002)),
+    # Akbank senaryosu backend'leri
+    ("customer-http", uvicorn("mocks.customer_http.app:app", 8103), ("http", 8103)),
+    ("credit-tchan", [sys.executable, "-m", "mocks.credit_tchannel.server", "--port", "8104"], ("tcp", 8104)),
+    ("document-mcpfx", [sys.executable, "-m", "mocks.document_native.server", "--port", "8203"], ("tcp", 8203)),
+    # Uber referans senaryosu backend'leri
     ("users-http", uvicorn("mocks.users_http.app:app", 8101), ("http", 8101)),
     ("trips-grpc", [sys.executable, "-m", "mocks.trips_grpc.server", "--port", "50051"], ("tcp", 50051)),
-    ("logs-native", [sys.executable, "-m", "mocks.logs_native.server", "--port", "8201"], ("tcp", 8201)),
+    ("logs-mcpfx", [sys.executable, "-m", "mocks.logs_native.server", "--port", "8201"], ("tcp", 8201)),
     ("issues-3p", [sys.executable, "-m", "mocks.jira_3p.server", "--port", "8202"], ("tcp", 8202)),
+    # Service mesh + data plane
+    ("muttley", [sys.executable, "-m", "mcpgw.muttley"], ("http", 8300)),
     ("gateway", uvicorn("mcpgw.gateway.app:app", 8080), ("http", 8080)),
     ("crawler", [sys.executable, "-m", "mcpgw.crawler.job"], None),
 ]
@@ -48,12 +55,12 @@ def healthy(kind: str, port: int) -> bool:
 
 def wait_healthy(name: str, check, timeout: float = 30) -> None:
     if check is None:
-        print(f"  ✓ {name:<11} started")
+        print(f"  ✓ {name:<14} started")
         return
     deadline = time.time() + timeout
     while time.time() < deadline:
         if healthy(*check):
-            print(f"  ✓ {name:<11} {check[0]}://127.0.0.1:{check[1]}")
+            print(f"  ✓ {name:<14} {check[0]}://127.0.0.1:{check[1]}")
             return
         time.sleep(0.3)
     raise SystemExit(f"{name} did not become healthy on port {check[1]}")

@@ -1,42 +1,55 @@
-# MCP Gateway POC
+# Akbank MCP Gateway POC
 
-Uber'in [MCP Gateway](https://www.uber.com/au/en/blog/designing-mcp-gateway/) mimarisinden esinlenen,
-uçtan uca çalışan bir POC. REST, gRPC, ekiplerin kendi MCP sunucularını ve 3. parti MCP sunucularını
-**hiç değiştirmeden**, tek bir güvenlik ve yönetişim katmanının arkasında MCP aracı olarak sunar.
+Uber'in [Designing MCP Gateway](https://www.uber.com/us/en/blog/designing-mcp-gateway/) yazısındaki mimarinin
+**mock'lanmış birebir karşılığı**. REST, gRPC, Thrift/TChannel, ekiplerin kendi MCP sunucularını (MCPFx) ve
+3. parti MCP sunucularını **hiç değiştirmeden**, tek bir güvenlik ve yönetişim katmanının arkasında MCP aracı
+olarak sunar. Senaryo Akbank'a uyarlanmıştır (Customer / Credit / Knowledge Platform ekipleri; GenAI Studio,
+AkbankGPT ve Credit Agent uygulamaları); Uber'in referans örnekleri (trips, users, logs, Jira) de yanında durur.
+
+Yönetim portalı, Akbank CodeWiki konsept tasarımının bileşenleriyle yazılmıştır. Tüm müşteri verileri sentetiktir.
+Bağımsız bir tasarım çalışmasıdır; resmî Akbank ürünü değildir.
 
 ```
-                     ┌── CONTROL PLANE ───────────────────────────────────────────────┐
- idl/catalog.yaml ─► │ Crawler: proto derle / OpenAPI çek / heartbeat & elle kayıt →    │
- heartbeat ────────► │          listTools → (LLM ile açıklama) → registry'ye KAPALI yaz │
- UI / API kaydı ───► │ Registry: draft ─► release önerisi ─► 4 göz onayı ─► yayın        │
-   (mcp-registrar)   │           roller + sahip ekip · diff · ret · rollback · /ui       │
-                     └────┬──────────────────────────────────────────────────────────┘
-                          │ GET /v1/snapshot (yalnızca onaylı release, ETag, 2 sn)
- MCP client ─► Gateway   POST /{server}/mcp   ·   POST /omni/mcp   ·   gw CLI
- (Claude Code, │ AuthN (JWT) → ABAC (varsayılan: yalnızca sahip ekip) → rate limit
-  agent)       │ → upstream → projection (_fields) → PII redaction → metrik/trace/audit
-               ├─ http        args → path/query/body ──────────────► users-http (REST)
-               ├─ grpc        JSON ⇄ protobuf (kod üretmeden) ─────► trips-grpc
-               ├─ native      MCP proxy ───────────────────────────► logs-native
-               └─ thirdparty  RFC 8693 token exchange + proxy ─────► issues-3p (aud=jira)
-                  traceparent + kimlik header'ları upstream'e taşınır
+ GenAI Studio · AkbankGPT · Credit Agent · Claude Code / aifx
+        │  JWT (sub, actor_type, groups, app, obo)
+        ▼
+ ┌─ DATA PLANE · Proxy Gateway ─────────────────────────────────────────────────────────┐
+ │  POST /{server}/mcp (sanal sunucular)   ·   POST /omni/mcp (artımlı keşif)             │
+ │  1 Kimlik → 2 ABAC charter policy + uygulama grant'i (canlı, fail-closed)             │
+ │  → 3 rate limit + şema → 4 handler → 5 projection (_fields) + DLP → 6 metrik/trace/audit│
+ └──────┬──────────────────────────────┬───────────────────────────────┬────────────────┘
+        │ http · grpc · tchannel        │ native (MCPFx)                 │ thirdparty
+        ▼                               ▼                                ▼
+   Muttley (service mesh)          MCP proxy                     RFC 8693 token exchange
+   servis adı → adres                                            + MCP proxy
+   ├─ customer-management (REST)    document-management, logs      issues (mock Jira)
+   ├─ credit-management (Thrift/TChannel)
+   ├─ users (REST), trips (gRPC)
+        ▲ snapshot (ETag, 2 sn)        ▲ heartbeat metriği
+ ┌─ CONTROL PLANE ───────────────────────────────────────────────────────────────────────┐
+ │  MCP Registry: taslak → değişiklik talebi → maker/checker onayı → değişmez release     │
+ │  AutoCrawler (Cadence workflow, cron + 'Scan now'): IDL registry (proto, thrift,       │
+ │  OpenAPI) + MCPFx heartbeat + elle kayıt → LLM ile açıklama → araçlar KAPALI yazılır    │
+ │  Access Management: uygulama × araç grant'leri · Audit · Yönetim portalı (/ui)          │
+ └───────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## Durum
+## Uber ↔ POC eşlemesi
 
-| Faz | İçerik | |
+| Uber | Bu POC | Kapsam |
 |---|---|---|
-| 0–1 | Mock IdP, registry + snapshot, gateway, HTTP handler | ✅ |
-| 2 | Crawler (proto / OpenAPI), dinamik gRPC, LLM ile açıklama, owner override | ✅ |
-| 3 | ABAC policy, PII redaction, token bucket rate limit | ✅ |
-| 4 | Native MCP proxy (heartbeat), 3P + RFC 8693 token exchange | ✅ |
-| 5 | Draft → release, diff, dört göz onayı, ret, rollback | ✅ |
-| + | **Erişim modeli:** kayıt rolü, sahip ekip, varsayılan-kapalı erişim; **Rare UI** ile yeni yönetim arayüzü | ✅ |
-| + | **Mimari sekmesi:** bileşen haritası, istek akışı, Uber eşlemesi, ASD-STE100 kullanım kılavuzu | ✅ |
-| 6 | Omni MCP (artımlı keşif), response projection, `gw` CLI (Code Mode) | ✅ |
-| 7 | Prometheus metrikleri, OpenTelemetry trace'leri (W3C traceparent) | ✅ |
-
-`scripts/e2e.py` **126 kontrol** çalıştırır, tekrar tekrar çalıştırılabilir.
+| MCP Registry + Gateway Dashboard | `mcpgw/registry` + `/ui` portalı | Kayıt, tier, sahiplik, diff, maker/checker, rollback, acil kapatma |
+| Proxy Gateway, virtual MCP servers | `mcpgw/gateway`, `/{server}/mcp` | Stateless Streamable HTTP, restart'sız config |
+| AutoCrawler (Cadence) | `mcpgw/crawler` + `cadence.py` | Workflow/activity olay geçmişi, retry, cron + sinyal |
+| IDL Registry (Protobuf, Thrift) | `idl/` + `catalog.yaml` | proto (protoc), Thrift (kendi ayrıştırıcı), OpenAPI |
+| Muttley | `mcpgw/muttley` | HTTP, gRPC (ham bayt) ve TChannel yönlendirme |
+| TChannel + Thrift | `mcpgw/common/thrift.py`, `handlers/tchannel.py` | Thrift binary + TChannel çerçeve (init, call req/res, error) |
+| MCPFx + heartbeat metric | `mcpgw/mcpfx.py` | Heartbeat metriği + `/metrics`; kendini kaydettirmez |
+| Access Control System (ABAC) | `policy.py` + uygulama grant'leri | Charter + tool override, app grant, fail-closed |
+| Omni MCP | `/omni/mcp` | 4 meta araç, erişime göre filtreli |
+| Response Projection | `_fields` | Nested path ve liste (`items[].id`) |
+| aifx Code Mode | `python -m mcpgw.aifx` | `mcp list / search / schema / call`, `--fields`, `--out` |
+| Third-party MCP (Jira, Google) | `issues` + RFC 8693 | Token exchange, `act` zinciri |
 
 ## Çalıştırma
 
@@ -48,18 +61,20 @@ uçtan uca çalışan bir POC. REST, gRPC, ekiplerin kendi MCP sunucularını ve
 python -m venv C:\Users\$env:USERNAME\.venvs\mcpgw-poc
 $py = "C:\Users\$env:USERNAME\.venvs\mcpgw-poc\Scripts\python.exe"
 & $py -m pip install -r requirements.txt
-cd ui; npm install; npm run build; cd ..           # yönetim arayüzü (Node 20+)
-$env:PYTHONPATH = (Get-Location).Path
-& $py scripts\run_all.py --fresh --seed             # 7 servis + crawler + ilk onaylı release
+cd ui; npm install; npm run build; cd ..           # yönetim portalı (Node 20+)
+powershell -ExecutionPolicy Bypass -File .\start.ps1   # 11 servis + crawler + seed (registry DB sıfırlanır)
+powershell -ExecutionPolicy Bypass -File .\start.ps1 -Keep   # registry verisini koru
 ```
 
-Başka bir terminalde:
+Başka bir terminalde uçtan uca test (`scripts/e2e.py`, 40 bölümde **171 kontrol**: Uber referans akışları +
+Muttley, Thrift/TChannel, MCPFx, uygulama grant'leri, maker/checker, Tool Builder, acil kapatma, Cadence, audit, aifx):
 
 ```powershell
+$env:PYTHONPATH = (Get-Location).Path
 & $py scripts\e2e.py
 ```
 
-Arayüz: **http://127.0.0.1:8002/ui** · UI geliştirme: `cd ui; npm run dev` (API'yi registry'ye proxy'ler).
+Portal: **http://127.0.0.1:8002/ui** · Portal geliştirme: `cd ui; npm run dev` (API'yi registry'ye proxy'ler).
 
 ### Docker
 
@@ -67,167 +82,135 @@ Arayüz: **http://127.0.0.1:8002/ui** · UI geliştirme: `cd ui; npm run dev` (A
 docker compose up --build      # + Jaeger (http://localhost:16686) ve Prometheus (http://localhost:9090)
 ```
 
-## Erişim modeli: kim kaydeder, kim yönetir, kim kullanır
+## Roller: maker / checker ve uygulamalar
 
-Kimlik IdP JWT'sinden gelir; roller ve ekipler token'daki `groups` alanındadır.
+Kimlik IdP JWT'sinden gelir; roller ve ekipler `groups`, uygulama `app` claim'indedir. Portalda sağ üstteki
+kimlik düğmesiyle demo kimlikleri arasında geçilir (`mcpgw/common/personas.py`).
 
-| Kim | Ne yapabilir |
-|---|---|
-| `mcp-registrar` rolü | Yeni MCP sunucusu kaydeder (UI'da "Kayıt" veya `POST /v1/servers`). Yalnızca **üyesi olduğu ekip adına**. |
-| Sahip ekip (`owner_team`) | Kendi sunucularını yönetir: araç aç/kapat, açıklama, erişim politikası, release öner/onayla. |
-| `mcp-crawler` (servis) | Keşfedilen sunucu/araçları günceller, IDL'den kalkan aracı kapatır. Açamaz, policy'ye dokunamaz. |
-| `platform-admins` | Her şey. |
-| Herkes (token'sız) | Katalog ve release geçmişini okuyabilir; hiçbir şeye yazamaz. |
+| Kimlik | Gruplar | Yapabildikleri |
+|---|---|---|
+| `customer.dev` | customer-team, mcp-developer, mcp-registrar | Sunucu kaydı, tarama, araç açma/düzenleme, değişiklik talebi. Kendi talebini onaylayamaz. |
+| `customer.owner` | customer-team, mcp-owner | Diff inceleme, onay/ret, rollback talebi, acil kapatma. Kendi talebini onaylayamaz. |
+| `credit.dev` / `credit.owner` / `knowledge.owner` | ilgili ekip + rol | Kendi ekiplerinin sunucuları için aynısı |
+| `platform.admin` | platform-admins | Uygulama ve grant yönetimi, acil kapatma, her ekip adına maker işleri. **Sahip onayını atlayamaz.** |
+| `studio.agent` | app: genai-studio | Müşteri profili, kredi geçmişi ve dokümanlara izni var |
+| `gpt.agent` | app: akbankgpt | Yalnızca doküman araması |
+| `credit.agent` | app: credit-agent | Kredi geçmişi, skor, krediler + müşteri profili |
+| `other.agent` | app: other-app | Hiç grant'i yok: varsayılan ret (negatif test) |
 
-- **Varsayılan kapalı:** Elle kaydedilen sunucunun politikası `yalnızca sahip ekip` olarak başlar. Politika tamamen
-  silinse bile gateway, allow listesi olmayan bir sunucuyu yalnızca `owner_team` üyelerine açar.
-  Başka ekipler sunucuyu ne `tools/list`'te ne de Omni keşfinde görür; çağırırlarsa reddedilir.
-- **Ele geçirme koruması:**
-  - Heartbeat de bir kayıttır: `mcp-registrar` rolü ve sahip ekip üyeliği ister.
-  - Başka bir ekibin sunucu adıyla heartbeat göndermek 403 döner.
-  - Sahipliği yalnızca admin değiştirebilir.
-- **Yayın:** Kayıt ve düzenlemeler draft'tır. Canlıya çıkmaları için aynı ekipten ikinci bir kişinin onayı gerekir.
+- **Yaşam döngüsü:** keşfedildi (kapalı) → taslak → talep (diff dondurulur) → onay (dört göz) → yayında → grant → çağrı.
+  Talebin tabanı değiştiyse onay `409 stale` döner. Rollback da başka bir sahibin onayladığı bir taleptir.
+- **Acil kapatma:** sahip (mcp-owner) ya da platform yöneticisi sunucuyu canlıdan hemen çıkarır (`kind=emergency`).
+  Yeniden açmak normal talep/onay akışıyla olur.
+- **Grant'ler:** release beklemez; gateway her `tools/call`'da registry'ye canlı sorar (`POST /v1/access/check`),
+  registry'ye ulaşamazsa reddeder. Grant geri alınınca **bir sonraki çağrı** reddedilir; `tools/list` 2 sn içinde güncellenir.
+- **Varsayılan kapalı:** elle kaydedilen sunucunun politikası "yalnızca sahip ekip" olarak başlar; politika tamamen
+  silinse bile gateway allow listesi olmayan sunucuyu yalnızca `owner_team` üyelerine açar.
 
-## Yönetim arayüzü
+## Yönetim portalı
 
-`ui/` altında React + Vite + Tailwind. Görsel dil ve animasyonlu bileşenler
-[Rare UI](https://www.rareui.com)'dan (shadcn CLI ile eklendi, MIT + Commons Clause, atıf gerekir):
-toast, animated counter, gooey nav, notification bell, delete button, theme selector, code block.
+`ui/` altında React + Vite; görsel dil Akbank CodeWiki konsept tasarımından (marka kırmızısı, Campton/Manrope,
+IBM Plex Mono, utility bar, kırmızı hızlı bağlantı bandı, kart ızgarası, sekme satırları, diyaloglar, kod blokları).
+Tailwind ya da harici bileşen kütüphanesi yok; tasarım token'ları `ui/src/styles.css` içinde.
 
-- **Genel bakış:**
-  - Canlı release, açık sunucu ve araç sayısı, onay bekleyen release'ler
-  - Bekleyen diff ve "Release öner"
-- **Katalog:**
-  - Sunucu kartları; kayıt kaynağı ve kaydeden kişi
-  - "Kimler kullanabilir" editörü
-  - Araç aç/kapat, açıklama düzenleme, "Bağlan" (Claude Code komutu)
-  - Yönetemediğin sunucular salt okunur
-- **Release'ler:**
-  - Onay bekleyenler ve geçmiş
-  - Onayla, reddet, "buna dön"
-  - Diff görünümü
-- **Kayıt:** native ya da 3P MCP sunucusu kaydı (yalnızca `mcp-registrar`).
-- **Hesap:**
-  - Demo kişileri arasında geçiş: maya, omer, deniz, ece, alice, root
-  - Token yapıştırma, açık/koyu tema
-- **Zil:** senin onayını bekleyen release sayısı.
-- **Mimari:**
-  - Tıklanabilir bileşen haritası. Her bileşen için ne yaptığı, Uber'deki karşılığı, kod dosyaları ve bir örnek gösterilir.
-  - Bir `tools/call`'un 7 katmanlık yolculuğu (animasyonlu).
-  - Yönetişim yaşam döngüsü ve Uber ↔ POC eşleme tablosu.
-  - **ASD-STE100** formatında kullanım kılavuzu: 9 prosedür, CAUTION/NOTE uyarıları ve örnek komutlar.
-    STE yalnızca İngilizce için tanımlı olduğundan prosedürler İngilizcedir.
+| Bölüm | Sayfa | İçerik |
+|---|---|---|
+| Genel bakış | | Canlı release, bileşen sağlığı, config dağıtımı (replika senkronu), uçtan uca demo akışı, yayınlanmamış diff |
+| Katalog | Sunucu kaydı | Sunucu kartları (protokol, tier, kaynak, IDL hash, uygulama sayısı), araçlar, ABAC politika editörü, bağlan komutları, acil kapatma, kayıt formu |
+| | Araç kataloğu | Durumlar (yayında / taslak / onay bekliyor / kapalı), Uber Figure 4 tarzı araç yapılandırma JSON editörü |
+| | Otomatik keşif | Cadence workflow çalıştırmaları ve olay geçmişi, "Şimdi tara" sinyali, MCPFx heartbeat tablosu, OpenAPI'den aday araç içe aktarma |
+| | Araç oluşturucu | REST operasyonu → MCP aracı (canlı önizleme) |
+| Yönetişim | Onay merkezi | Talep açma, onay kuyruğu (yan yana diff), yayın geçmişi, "buna dön" |
+| | Erişim yönetimi | Uygulama kartları, uygulama × araç matrisi (sunucu geneli `*` dahil) |
+| | Denetim & güvenlik | Güvenlik kontrolleri, kontrol düzlemi denetim kaydı, reddedilen çağrılar |
+| Çalışma zamanı | Playground | Seçilen kimlikle gerçek JSON-RPC; katman katman yürütme izi (audit + OpenTelemetry span'leri) |
+| | Omni MCP | discover_servers → discover_tools → get_tool_schema → invoke_tool sihirbazı, bağlam boyutu karşılaştırması |
+| | Gözlemlenebilirlik | Sonuç dağılımı, p50/p95, maskelenen PII, araç bazında trafik, Muttley yönlendirme tablosu, son çağrılar |
+| Mimari | Mimari | Tıklanabilir bileşen haritası, 6 katmanlı veri düzlemi, Uber ↔ POC eşlemesi, yaşam döngüsü |
+| | Kullanım kılavuzu | ASD-STE100 formatında 9 prosedür (Türkçe özetli) |
 
-> `POST /v1/dev/token` yalnızca geliştirme içindir (UI'dan kişi değiştirmek için mock IdP'ye proxy).
-> `REGISTRY_DEV_LOGIN=false` ile kapatılır; gerçek kurulumda SSO kullanılır.
+> `POST /v1/dev/token`, `/v1/personas` ve `/v1/playground/rpc` yalnızca geliştirme içindir.
+> `REGISTRY_DEV_LOGIN=false` ile kapanır; gerçek kurulumda SSO kullanılır.
 
-## Omni MCP, projection ve CLI
-
-**Omni MCP**
-
-`POST /omni/mcp` tüm sunucular için tek bir endpoint'tir. Yalnızca dört araç sunduğu için bağlam küçük kalır:
-
-```
-discover_servers(query?) → discover_tools(server, query?) → get_tool_schema(server, tool) → invoke_tool(server, tool, arguments)
-```
-
-Keşif, çağıranın erişebildikleriyle sınırlıdır. Çağrılar policy, rate limit, projection, redaction ve audit
-zincirinden aynen geçer.
+## Omni MCP, projection ve aifx
 
 ```powershell
+$tok = python scripts\get_token.py --persona studio.agent
 claude mcp add --transport http mcp-omni http://127.0.0.1:8080/omni/mcp --header "Authorization: Bearer $tok"
+
+& $py -m mcpgw.aifx login x --persona credit.agent
+& $py -m mcpgw.aifx mcp search "credit history"
+& $py -m mcpgw.aifx mcp call credit-management.get_credit_history --args '{"customerId":"C001"}' `
+    --fields customerName,records[].loanId --out credit.json
 ```
 
-**Response projection**
-
-Gateway her aracın şemasına opsiyonel bir `_fields` parametresi ekler. Örnek:
-`["status", "driver.name", "items[].id"]`.
-
-- Cevap upstream'den sonra, redaction'dan **önce** kırpılır.
-- Kırpılan veriler maskelenmek için taranmaz bile.
-- Kazanç `_meta["io.mcpgw/projection"]`'da raporlanır.
-- `GW_PROJECTION=false` ile kapatılır.
-
-**`gw` CLI (Code Mode)**
-
-Kodlama ajanları MCP kurmadan kabuktan kullanır. Çıktı dosyaya yazılıp grep'lenebilir.
-
-```powershell
-& $py -m mcpgw.cli login alice --groups support
-& $py -m mcpgw.cli mcp list
-& $py -m mcpgw.cli mcp search "cancel ride"
-& $py -m mcpgw.cli mcp schema trips.get_trip
-& $py -m mcpgw.cli mcp call trips.get_trip --args '{"trip_id":"t-42"}' --fields status,driver.name --out trip.json
-```
+`_fields` cevabı upstream'den sonra, redaction'dan **önce** kırpar; kazanç `_meta["io.mcpgw/projection"]`'dadır.
+`python -m mcpgw.cli` eski adıyla aynı CLI'ı çalıştırır.
 
 ## Gözlemlenebilirlik
 
-- **Prometheus** (`GET :8080/metrics`):
-  - `mcpgw_tool_calls_total{server,tool,outcome}`
-    - outcome değerleri: `ok`, `error`, `denied`, `rate_limited`
-  - `mcpgw_tool_call_duration_seconds`
-  - `mcpgw_redactions_total{server,kind}`
-  - `mcpgw_auth_failures_total`
-  - `mcpgw_config_version`
-- **OpenTelemetry:**
-  - Span zinciri: `POST /{server}/mcp` → `mcp.tools/call` → `upstream.<kind>`.
-  - W3C `traceparent` upstream'e iletilir (HTTP header, gRPC metadata, MCP header); backend aynı trace'te görünür.
-  - Her cevapta `_meta["io.mcpgw/trace_id"]` alanı bulunur. Audit log satırları da `trace_id` taşır.
-  - `OTEL_EXPORTER_OTLP_ENDPOINT` verilirse span'ler OTLP/HTTP ile gönderilir (compose'da Jaeger).
-  - Son span'ler `GET :8080/debug/traces?trace_id=...` adresinde tutulur.
+- **Prometheus** (`GET :8080/metrics`): `mcpgw_tool_calls_total{server,tool,outcome}` (ok, error, denied,
+  rate_limited), `mcpgw_tool_call_duration_seconds`, `mcpgw_redactions_total{server,kind}`,
+  `mcpgw_auth_failures_total`, `mcpgw_config_version`. MCPFx sunucuları da `/metrics` sunar.
+- **OpenTelemetry:** `POST /{server}/mcp` → `mcp.tools/call` → `upstream.<kind>`; W3C `traceparent` Muttley üzerinden
+  backend'e taşınır (HTTP header, gRPC metadata, TChannel arg2, MCP header). `OTEL_EXPORTER_OTLP_ENDPOINT` verilirse
+  OTLP/HTTP ile gönderilir (compose'da Jaeger). Son span'ler `GET :8080/debug/traces`, son çağrı kayıtları `GET :8080/debug/audit`.
+- **Audit:** kontrol düzlemi `GET :8002/v1/audit`; veri düzlemi her çağrı için kimlik, uygulama, karar, sonuç, gecikme, maskeleme.
 
-## Diğer özellikler (önceki fazlar)
+## Diğer ayrıntılar
 
-- **Keşif:** `idl/catalog.yaml` (gRPC proto ve OpenAPI), native sunucuların heartbeat'i ve elle kayıt.
-  - Crawler 30 sn'de bir tarar.
-  - Yeni araçlar **kapalı** başlar.
-  - IDL'den kalkan araç kapatılır.
+- **Keşif:** AutoCrawler 30 sn'de bir (ve "Şimdi tara" sinyaliyle) çalışır. Her çalıştırma `ScanIDLRegistry`,
+  `QueryHeartbeatMetrics`, `ListManualRegistrations`, servis başına `FetchIDL`, `UpsertVirtualServer`,
+  `EnrichAndUpsertTools`, `RetireRemovedTools` activity'lerinden oluşur. IDL'den kalkan araç kapatılır;
+  Tool Builder ile eklenen araçlara dokunulmaz.
 - **LLM ile açıklama:** `ANTHROPIC_API_KEY` (ya da `ant auth login` profili) varsa Claude ile, yoksa şablonla.
-  - Model `CRAWLER_LLM_MODEL` ile seçilir; varsayılan `claude-opus-5-5`.
-  - Açıklama yalnızca IDL değişince yeniden üretilir.
-  - Sahibin override'ı asla ezilmez.
-- **gRPC:**
-  - Kod üretimi yok; descriptor set registry'de tutulur.
-  - Protobuf JSON eşlemesi: enum isimleri, `int64` string olarak, `Timestamp` RFC 3339 olarak.
-- **Policy-as-code:** `policies/<server>.yaml`.
-  - deny → allow sırası; araç override'ı sunucunun allow'unu değiştirir, deny'lar birikir.
-  - Redaction'dan muaf gruplar tanımlanabilir.
-  - Araç bazında rate limit verilebilir.
-- **PII redaction:** alan adına göre (`phone`, `email`, …) ve desene göre (e-posta, telefon, TR IBAN, Luhn kontrollü kart, TCKN).
-- **3P:**
-  - Şirket içi token dışarı çıkmaz; RFC 8693 ile `aud=jira` token'ı alınır.
-  - Agent bir kullanıcı adına çalışıyorsa `sub` son kullanıcıdır; aracılar `act` zincirinde durur.
+  Model `CRAWLER_LLM_MODEL` (varsayılan `claude-opus-5-5`). Açıklama yalnızca IDL değişince yeniden üretilir;
+  sahibin override'ı ve JSON editöründeki şema/binding override'ları asla ezilmez.
+- **gRPC:** kod üretimi yok; descriptor set registry'de. Enum isimleri, `int64` string, `Timestamp` RFC 3339.
+- **Thrift/TChannel:** IDL metni registry'de; JSON ⇄ Thrift binary (enum isimleri, `i64` sayı, `binary` base64).
+  IDL'deki `throws` exception'ları adıyla `isError` olarak döner. Sadeleştirmeler: fragmentation yok, checksum yok.
+- **Policy-as-code:** `policies/<server>.yaml`. deny → allow sırası; `has_app` kuralı yalnızca kayıtlı uygulama
+  agent'larını eşler; araç override'ı allow'u değiştirir, deny'lar birikir.
+- **DLP:** alan adına göre (`phone`, `email`, `iban`, `national_id`, `card_number` …) ve desene göre (e-posta,
+  telefon, TR IBAN, Luhn kontrollü kart, checksum'lı TCKN).
+- **3P:** şirket içi token dışarı çıkmaz; RFC 8693 ile `aud=jira` token'ı alınır; agent bir kullanıcı adına
+  çalışıyorsa `sub` son kullanıcıdır, aracılar `act` zincirindedir.
 
 ## Portlar
 
 | Servis | Port | |
 |---|---|---|
-| gateway | 8080 | `/{server}/mcp`, `/omni/mcp`, `/metrics`, `/debug/traces`, `/debug/servers` |
+| gateway | 8080 | `/{server}/mcp`, `/omni/mcp`, `/metrics`, `/debug/traces`, `/debug/audit` |
 | registry | 8002 | `/ui`, `/docs`, `/v1/...` |
 | idp | 8001 | `/token`, `/token-exchange`, `/.well-known/jwks.json` |
-| users-http / trips-grpc / logs-native / issues-3p | 8101 / 50051 / 8201 / 8202 | mock upstream'ler |
+| muttley | 8300 / 8301 / 8302 | HTTP / gRPC / TChannel, `/debug/routes` |
+| customer-http / credit-tchannel / document-native | 8103 / 8104 / 8203 | Akbank mock backend'leri |
+| users-http / trips-grpc / logs-native / issues-3p | 8101 / 50051 / 8201 / 8202 | Uber referans mock'ları |
 | jaeger / prometheus (docker) | 16686 / 9090 | |
 
 ## Dizinler
 
 ```
-idl/              servis kataloğu + .proto dosyaları
+idl/              servis kataloğu (IDL registry) + .proto ve .thrift dosyaları
 policies/         sunucu başına policy-as-code
-mcpgw/common      settings, snapshot sözleşmesi, protobuf, MCP istemci, token exchange, servis token'ları
-mcpgw/idp         mock IdP (JWT, JWKS, RFC 8693)
-mcpgw/registry    control plane: katalog, authz, heartbeat, releases, diff, UI sunumu
-mcpgw/crawler     proto / OpenAPI / MCP → araç, LLM zenginleştirme, tarama döngüsü
-mcpgw/gateway     data plane: auth, policy, ratelimit, redact, projection, omni, telemetry, handlers/
-mcpgw/cli.py      gw CLI
-ui/               yönetim arayüzü (React + Rare UI)
-mocks/            users_http, trips_grpc, logs_native, jira_3p
-observability/    prometheus.yml
+mcpgw/common      settings, snapshot sözleşmesi, protobuf, thrift + tchannel, MCP istemci, personas
+mcpgw/idp         mock IdP (JWT, JWKS, RFC 8693, app claim)
+mcpgw/registry    control plane: katalog, authz (maker/checker), releases, access (grant), discovery,
+                  console (portal uç noktaları), audit, UI sunumu
+mcpgw/crawler     AutoCrawler: Cadence workflow mock'u, proto / thrift / OpenAPI / MCP → araç, LLM
+mcpgw/gateway     data plane: auth, policy, access, ratelimit, redact, projection, omni, telemetry, handlers/
+mcpgw/muttley     service mesh mock'u (HTTP, gRPC, TChannel)
+mcpgw/mcpfx.py    native MCP çerçevesi (heartbeat metriği)
+mcpgw/aifx.py     Code Mode CLI
+ui/               yönetim portalı (React + Akbank CodeWiki tasarım sistemi)
+mocks/            customer_http, credit_tchannel, document_native, users_http, trips_grpc, logs_native, jira_3p
 scripts/          run_all, seed, e2e, get_token
 ```
 
 ## POC sınırları
 
-- Native ve 3P çağrılarında her istekte yeni MCP bağlantısı açılır; üretimde bağlantı havuzu gerekir.
+- Native ve 3P çağrılarında her istekte yeni MCP bağlantısı, TChannel'da her çağrıda yeni TCP bağlantısı açılır.
 - Rate limit süreç içindedir; birden fazla gateway replikası için Redis gerekir.
-- Registry'nin okuma endpoint'leri açıktır. IdP bir mock'tur.
+- Cadence kalıcı değildir (worker havuzu, deterministik yeniden oynatma yok); Muttley yalnızca yönlendirir (mTLS yok).
+- Registry'nin okuma uç noktaları ve `/v1/access/check` açıktır. IdP bir mock'tur.
 - Docker imajı build edilip çalıştırılmadı; yalnızca compose sözdizimi doğrulandı.

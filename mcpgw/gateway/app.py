@@ -16,7 +16,8 @@ from fastapi.responses import JSONResponse
 
 from mcpgw.gateway.auth import Authenticator, AuthError
 from mcpgw.gateway.config_sync import ConfigStore, sync_forever, sync_once
-from mcpgw.gateway import omni, telemetry
+from mcpgw.gateway import access, omni, telemetry
+from mcpgw.gateway.protocol import recent_audit
 from mcpgw.gateway.telemetry import AUTH_FAILURES, CONFIG_VERSION, metrics_payload
 from mcpgw.gateway.protocol import dispatch
 
@@ -34,11 +35,13 @@ async def lifespan(app: FastAPI):
     app.state.auth = Authenticator(client)
     try:
         await sync_once(client, store)
+        await access.sync_once(client)
     except Exception as e:  # noqa: BLE001
         log.warning("initial registry sync failed (will retry): %s", e)
-    task = asyncio.create_task(sync_forever(client, store))
+    tasks = [asyncio.create_task(sync_forever(client, store)), asyncio.create_task(access.sync_forever(client))]
     yield
-    task.cancel()
+    for t in tasks:
+        t.cancel()
     await client.aclose()
 
 
@@ -104,9 +107,15 @@ def debug_traces(trace_id: str | None = None, limit: int = 50) -> list[dict]:
     return spans[-limit:]
 
 
+@app.get("/debug/audit")
+def debug_audit(limit: int = 200) -> list[dict]:
+    """Son araç çağrılarının denetim kayıtları (en yeni önce)."""
+    return list(recent_audit)[-limit:][::-1]
+
+
 @app.get("/healthz")
 def healthz() -> dict:
-    return {"ok": True, "config_version": store.version}
+    return {"ok": True, "config_version": store.version, "access_version": access.store.version}
 
 
 @app.get("/debug/servers")

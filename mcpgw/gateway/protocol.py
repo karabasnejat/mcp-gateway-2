@@ -16,11 +16,14 @@ from typing import Any
 
 import httpx
 
+from collections import deque
+
+from mcpgw.gateway import access
 from mcpgw.gateway.auth import Caller
 from mcpgw.gateway.config_sync import VirtualServer
 from mcpgw.gateway.handlers import HANDLERS
 from mcpgw.common import settings
-from mcpgw.gateway.policy import authorize, rate_limit_for, redaction_for
+from mcpgw.gateway.policy import Decision, authorize, rate_limit_for, redaction_for
 from mcpgw.gateway.projection import FIELD, project_result, with_projection
 from mcpgw.gateway.ratelimit import RateLimiter
 from mcpgw.gateway.redact import redact_result
@@ -31,6 +34,8 @@ from opentelemetry.trace import Status, StatusCode
 log = logging.getLogger("gateway.mcp")
 audit = logging.getLogger("gateway.audit")
 limiter = RateLimiter()
+# Son çağrıların denetim kayıtları (Observability / Audit ekranları registry üzerinden okur)
+recent_audit: deque[dict] = deque(maxlen=1000)
 
 SUPPORTED_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 DEFAULT_VERSION = SUPPORTED_VERSIONS[0]
@@ -54,8 +59,13 @@ def _mcp_tool(t) -> dict:
 
 
 def visible_tools(vs: VirtualServer, caller: Caller) -> list:
-    """Çağıranın kullanabileceği araçlar (diğerleri listede hiç görünmez, bağlamı da şişirmez)."""
-    return [t for t in vs.tools.values() if authorize(vs.spec.policy, t.name, caller, vs.spec.owner_team).allowed]
+    """Çağıranın kullanabileceği araçlar (diğerleri listede hiç görünmez, bağlamı da şişirmez).
+
+    ABAC politikası + (çağıran bir uygulama adına çalışıyorsa) uygulama x araç grant'i.
+    """
+    return [t for t in vs.tools.values()
+            if authorize(vs.spec.policy, t.name, caller, vs.spec.owner_team).allowed
+            and (not caller.app or access.store.allowed(caller.app, vs.spec.name, t.name))]
 
 
 async def dispatch(msg: Any, vs: VirtualServer, caller: Caller, client: httpx.AsyncClient) -> dict | None:
@@ -132,13 +142,15 @@ async def call_tool(vs: VirtualServer, tool, args: dict, caller: Caller, client:
         REDACTIONS.labels(vs.spec.name, kind).inc(n)
     result = {**result, "_meta": {**result.get("_meta", {}), "io.mcpgw/trace_id": trace_id}}
 
-    audit.info(json.dumps({
-        "event": "tool_call", "request_id": caller.request_id, "trace_id": trace_id, "caller": caller.sub,
-        "actor_type": caller.actor_type, "obo": caller.obo, "groups": caller.groups,
-        "server": vs.spec.name, "tool": tool.name, "decision": decision, "outcome": outcome,
-        "redactions": redactions, "is_error": result.get("isError", False),
-        "latency_ms": round(elapsed * 1000, 1),
-    }, ensure_ascii=False))
+    record = {
+        "event": "tool_call", "ts": time.time(), "request_id": caller.request_id, "trace_id": trace_id,
+        "caller": caller.sub, "actor_type": caller.actor_type, "obo": caller.obo, "app": caller.app,
+        "groups": caller.groups, "server": vs.spec.name, "kind": vs.spec.kind, "tool": tool.name,
+        "decision": decision, "outcome": outcome, "redactions": redactions,
+        "is_error": result.get("isError", False), "latency_ms": round(elapsed * 1000, 1),
+    }
+    recent_audit.append(record)
+    audit.info(json.dumps(record, ensure_ascii=False))
     return result
 
 
@@ -153,6 +165,13 @@ async def _execute(vs: VirtualServer, tool, args: dict, caller: Caller,
     if not decision.allowed:
         return (tool_result(f"access denied: caller '{caller.sub}' ({caller.actor_type}) may not use "
                             f"{vs.spec.name}.{tool.name}", is_error=True), "denied", decision.reason, {})
+
+    if caller.app:  # uygulama x araç grant'i: her çağrıda canlı kontrol, registry yoksa ret
+        ok, why = await access.check_live(client, caller.app, vs.spec.name, tool.name)
+        if not ok:
+            return (tool_result(f"access denied: application '{caller.app}' has no grant for "
+                                f"{vs.spec.name}.{tool.name}", is_error=True), "denied", why, {})
+        decision = Decision(True, f"{decision.reason}; {why}")
 
     scope, limit = rate_limit_for(policy, tool.name)
     ok, retry_after = limiter.acquire((caller.sub, vs.spec.name, scope), limit)

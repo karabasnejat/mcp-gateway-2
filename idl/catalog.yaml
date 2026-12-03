@@ -1,11 +1,39 @@
-# Sahte "IDL registry / servis kataloğu". Crawler bu dosyayı periyodik okur.
+# Sahte "IDL registry / servis kataloğu". AutoCrawler bu dosyayı periyodik okur;
+# Muttley (service mesh mock'u) da yönlendirme tablosunu buradan kurar (servis adı -> adres).
 # Uber'de bu bilgi IDL registry'den ve servis sinyallerinden geliyor.
 # Değerlerde ${ENV:-default} kullanılabilir (docker-compose host adları için).
+# tier: servis kritiklik seviyesi (0 = en kritik). Registry'de ve portalda görünür.
+#
+# Native MCP sunucuları (logs, document-management) burada yoktur: MCPFx heartbeat metriğiyle bulunurlar.
 
 services:
+  # ---------------------------------------------------------------- Akbank senaryosu
+  - name: customer-management
+    kind: http
+    owner_team: customer-team
+    tier: 1
+    upstream: ${CUSTOMER_HTTP_URL:-http://127.0.0.1:8103}
+    description: Customer profile, segment and deposit account service (Customer Platform).
+    idl:
+      type: openapi
+      url: ${CUSTOMER_HTTP_URL:-http://127.0.0.1:8103}/openapi.json
+
+  - name: credit-management
+    kind: tchannel
+    owner_team: credit-team
+    tier: 1
+    upstream: ${CREDIT_TCHANNEL_ADDR:-127.0.0.1:8104}
+    description: Credit history, bureau score, loans and loan applications (Credit Platform, Thrift over TChannel).
+    idl:
+      type: thrift
+      file: thrift/credit/credit.thrift
+      services: [CreditService]
+
+  # ---------------------------------------------------------------- Uber referans senaryosu
   - name: trips
     kind: grpc
     owner_team: mobility-team
+    tier: 1
     upstream: ${TRIPS_GRPC_ADDR:-127.0.0.1:50051}
     description: Ride-hailing trip lifecycle (lookup, history, cancellation).
     idl:
@@ -14,10 +42,11 @@ services:
       services: [trips.v1.TripService]
 
   # Üçüncü parti MCP sunucusu: IDL yok, listTools ile keşfedilir. Kendi audience'ı için token ister;
-  # gateway (ve crawler) çağıranın token'ını IdP'de RFC 8693 ile takas eder.
+  # gateway (ve crawler) çağıranın token'ını IdP'de RFC 8693 ile takas eder. Muttley'den geçmez.
   - name: issues
     kind: thirdparty
     owner_team: devtools-team
+    tier: 3
     upstream: ${JIRA_3P_URL:-http://127.0.0.1:8202}/mcp
     description: Third-party issue tracker (create and look up tickets).
     idl:
@@ -27,6 +56,7 @@ services:
   - name: users
     kind: http
     owner_team: identity-team
+    tier: 2
     upstream: ${USERS_HTTP_URL:-http://127.0.0.1:8101}
     description: User profile service (lookup, search, support notes).
     idl:

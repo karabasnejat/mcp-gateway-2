@@ -1,0 +1,27 @@
+# customer-management politikası (sahibi: customer-team). Şema: mcpgw/common/models.py -> Policy
+#
+# - Kayıtlı bir uygulama (GenAI Studio, AkbankGPT ...) adına çalışan agent'lar: hangi araçları
+#   kullanabilecekleri ayrıca Access Management'taki uygulama x araç grant'leriyle belirlenir
+# - Customer Platform ekibindeki insanlar
+# - Not ekleme (yazma) yalnızca ekipteki insanlara açık; agent'lar asla
+# - TCKN, telefon, e-posta, IBAN maskelenir (DLP); hiçbir grup muaf değil
+
+allow:
+  - actor_types: [agent]
+    has_app: true
+  - actor_types: [human]
+    groups: [customer-team]
+
+tools:
+  add_customer_note:
+    allow:
+      - actor_types: [human]
+        groups: [customer-team]
+
+redaction:
+  enabled: true
+  exempt_groups: []
+
+rate_limit:
+  requests_per_minute: 120
+  burst: 30

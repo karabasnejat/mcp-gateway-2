@@ -5,11 +5,12 @@ Her handler aynı imzayı taşır:
 ve bir MCP CallToolResult (dict) döner.
 """
 
-from mcpgw.gateway.handlers import grpc, http, native_proxy, thirdparty
+from mcpgw.gateway.handlers import grpc, http, native_proxy, tchannel, thirdparty
 
 HANDLERS = {
     "http": http.invoke,
     "grpc": grpc.invoke,
+    "tchannel": tchannel.invoke,
     "native": native_proxy.invoke,
     "thirdparty": thirdparty.invoke,
 }
