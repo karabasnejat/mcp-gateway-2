@@ -1,0 +1,27 @@
+# trips sunucusunun politikası (sahibi: mobility-team). Şema: mcpgw/common/models.py -> Policy
+#
+# - Kimliği doğrulanmış her insan ve servis okuyabilir
+# - Agent'lar yalnızca bir kullanıcı adına (obo) çalışıyorsa erişebilir
+# - İptal sadece destek liderlerine açık; agent'lar asla iptal edemez
+# - list_trips pahalı bir sorgu: ayrı, daha sıkı limit
+
+allow:
+  - actor_types: [human, service]
+  - actor_types: [agent]
+    has_obo: true
+
+tools:
+  cancel_trip:
+    allow:
+      - actor_types: [human]
+        groups: [support-leads]
+    deny:
+      - actor_types: [agent]
+  list_trips:
+    rate_limit:
+      requests_per_minute: 30
+      burst: 10
+
+redaction:
+  enabled: true
+  exempt_groups: [pii-readers]

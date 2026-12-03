@@ -1,0 +1,28 @@
+# users sunucusunun politikası (sahibi: identity-team). Şema: mcpgw/common/models.py -> Policy
+#
+# - Destek ekibi (human) ve onların adına çalışan agent'lar okuyabilir
+# - Servisler okuyabilir
+# - Not ekleme (yazma) sadece destek ekibindeki insanlara açık
+# - E-posta/telefon maskelenir; pii-readers grubu ham veriyi görür
+
+allow:
+  - actor_types: [human]
+    groups: [support]
+  - actor_types: [agent]
+    groups: [support]
+    has_obo: true
+  - actor_types: [service]
+
+tools:
+  add_note:
+    allow:
+      - actor_types: [human]
+        groups: [support]
+
+redaction:
+  enabled: true
+  exempt_groups: [pii-readers]
+
+rate_limit:
+  requests_per_minute: 120
+  burst: 30

@@ -1,0 +1,85 @@
+syntax = "proto3";
+
+package trips.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// Trip lifecycle service for the ride-hailing platform.
+service TripService {
+  // Get a single trip by id, including driver, route and fare.
+  rpc GetTrip(GetTripRequest) returns (Trip);
+
+  // List a rider's trips, newest first. Optionally filter by status.
+  rpc ListTrips(ListTripsRequest) returns (ListTripsResponse);
+
+  // Cancel a trip that has not completed yet. This changes trip state and may
+  // charge a cancellation fee to the rider.
+  rpc CancelTrip(CancelTripRequest) returns (Trip);
+}
+
+enum TripStatus {
+  TRIP_STATUS_UNSPECIFIED = 0;
+  REQUESTED = 1;
+  ON_TRIP = 2;
+  COMPLETED = 3;
+  CANCELLED = 4;
+}
+
+message GetTripRequest {
+  // Required. Trip id, e.g. "t-42".
+  string trip_id = 1;
+}
+
+message ListTripsRequest {
+  // Required. Rider (user) id, e.g. "u-1001".
+  string rider_id = 1;
+  // Only return trips with this status.
+  TripStatus status = 2;
+  // Max number of trips to return (default 10).
+  int32 limit = 3;
+}
+
+message ListTripsResponse {
+  repeated Trip trips = 1;
+  int32 total = 2;
+}
+
+message CancelTripRequest {
+  // Required. Trip id to cancel.
+  string trip_id = 1;
+  // Free-text reason shown to the driver.
+  string reason = 2;
+}
+
+message Trip {
+  string trip_id = 1;
+  string rider_id = 2;
+  TripStatus status = 3;
+  Driver driver = 4;
+  Location pickup = 5;
+  Location dropoff = 6;
+  Fare fare = 7;
+  google.protobuf.Timestamp requested_at = 8;
+  repeated string tags = 9;
+}
+
+message Driver {
+  string driver_id = 1;
+  string name = 2;
+  // Driver contact phone (PII).
+  string phone = 3;
+  double rating = 4;
+  string vehicle_plate = 5;
+}
+
+message Location {
+  double lat = 1;
+  double lng = 2;
+  string address = 3;
+}
+
+message Fare {
+  // Amount in minor units (kuruş / cents).
+  int64 amount_minor = 1;
+  string currency = 2;
+}

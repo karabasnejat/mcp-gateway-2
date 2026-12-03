@@ -1,0 +1,34 @@
+# Sahte "IDL registry / servis kataloğu". Crawler bu dosyayı periyodik okur.
+# Uber'de bu bilgi IDL registry'den ve servis sinyallerinden geliyor.
+# Değerlerde ${ENV:-default} kullanılabilir (docker-compose host adları için).
+
+services:
+  - name: trips
+    kind: grpc
+    owner_team: mobility-team
+    upstream: ${TRIPS_GRPC_ADDR:-127.0.0.1:50051}
+    description: Ride-hailing trip lifecycle (lookup, history, cancellation).
+    idl:
+      type: proto
+      file: proto/trips/v1/trips.proto
+      services: [trips.v1.TripService]
+
+  # Üçüncü parti MCP sunucusu: IDL yok, listTools ile keşfedilir. Kendi audience'ı için token ister;
+  # gateway (ve crawler) çağıranın token'ını IdP'de RFC 8693 ile takas eder.
+  - name: issues
+    kind: thirdparty
+    owner_team: devtools-team
+    upstream: ${JIRA_3P_URL:-http://127.0.0.1:8202}/mcp
+    description: Third-party issue tracker (create and look up tickets).
+    idl:
+      type: mcp
+      audience: jira
+
+  - name: users
+    kind: http
+    owner_team: identity-team
+    upstream: ${USERS_HTTP_URL:-http://127.0.0.1:8101}
+    description: User profile service (lookup, search, support notes).
+    idl:
+      type: openapi
+      url: ${USERS_HTTP_URL:-http://127.0.0.1:8101}/openapi.json

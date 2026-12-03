@@ -1,0 +1,14 @@
+# logs (native MCP sunucusu, sahibi: observability-team)
+# Log satırlarında serbest metin PII olabilir: redaction açık, kimse muaf değil.
+
+allow:
+  - actor_types: [human]
+    groups: [support, sre]
+  - actor_types: [agent]
+    has_obo: true
+
+redaction:
+  enabled: true
+
+rate_limit:
+  requests_per_minute: 60

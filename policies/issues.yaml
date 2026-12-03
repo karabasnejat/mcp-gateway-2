@@ -1,0 +1,19 @@
+# issues (üçüncü parti issue tracker, sahibi: devtools-team)
+# Dışarıya veri yazar: yalnızca insanlar ve bir kullanıcı adına çalışan agent'lar.
+# Servis hesapları 3P'ye çağrı yapamaz (kimlik takası bir kullanıcıya bağlı olmalı).
+
+allow:
+  - actor_types: [human]
+  - actor_types: [agent]
+    has_obo: true
+
+deny:
+  - actor_types: [service]
+
+redaction:
+  enabled: true
+  exempt_groups: [pii-readers]
+
+rate_limit:
+  requests_per_minute: 30
+  burst: 10

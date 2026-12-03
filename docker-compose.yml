@@ -1,0 +1,90 @@
+x-app: &app
+  build: .
+  image: mcpgw-poc
+  environment: &env
+    IDP_URL: http://idp:8001
+    REGISTRY_URL: http://registry:8002
+    USERS_HTTP_URL: http://users-http:8101
+    TRIPS_GRPC_ADDR: trips-grpc:50051
+    LOGS_NATIVE_URL: http://logs-native:8201
+    JIRA_3P_URL: http://issues-3p:8202
+    GATEWAY_URL: http://gateway:8080
+    REGISTRY_DB: /data/registry.db
+
+services:
+  idp:
+    <<: *app
+    command: uvicorn mcpgw.idp.app:app --host 0.0.0.0 --port 8001
+    ports: ["8001:8001"]
+
+  registry:
+    <<: *app
+    command: uvicorn mcpgw.registry.app:app --host 0.0.0.0 --port 8002
+    ports: ["8002:8002"]
+    volumes: ["registry-data:/data"]
+
+  users-http:
+    <<: *app
+    command: uvicorn mocks.users_http.app:app --host 0.0.0.0 --port 8101
+    ports: ["8101:8101"]
+
+  trips-grpc:
+    <<: *app
+    command: python -m mocks.trips_grpc.server --port 50051
+    ports: ["50051:50051"]
+
+  logs-native:
+    <<: *app
+    command: python -m mocks.logs_native.server --port 8201
+    ports: ["8201:8201"]
+    depends_on: [registry]
+
+  issues-3p:
+    <<: *app
+    command: python -m mocks.jira_3p.server --port 8202
+    ports: ["8202:8202"]
+    depends_on: [idp]
+
+  gateway:
+    <<: *app
+    command: uvicorn mcpgw.gateway.app:app --host 0.0.0.0 --port 8080
+    ports: ["8080:8080"]
+    environment:
+      <<: *env
+      OTEL_SERVICE_NAME: mcp-gateway
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+    depends_on: [idp, registry, jaeger]
+
+  # Gözlemlenebilirlik: trace'ler http://localhost:16686, metrikler http://localhost:9090
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports: ["16686:16686", "4318:4318"]
+
+  prometheus:
+    image: prom/prometheus:v2.55.0
+    volumes: ["./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["9090:9090"]
+    depends_on: [gateway]
+
+  crawler:
+    <<: *app
+    command: python -m mcpgw.crawler.job
+    environment:
+      <<: *env
+      # Varsa açıklamalar Claude ile zenginleştirilir, yoksa şablon kullanılır
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      CRAWLER_LLM_MODEL: ${CRAWLER_LLM_MODEL:-claude-opus-5-5}
+      CRAWLER_INTERVAL: "30"
+    depends_on: [registry, users-http, trips-grpc, logs-native, issues-3p]
+
+  # Tek seferlik: sahip onayını simüle eder (crawler'ın bulduğu seçili araçları açar)
+  seed:
+    <<: *app
+    command: python scripts/seed.py
+    depends_on: [registry, crawler]
+    restart: "no"
+
+volumes:
+  registry-data:

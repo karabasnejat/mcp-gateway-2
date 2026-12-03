@@ -1,0 +1,102 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark *));
+
+/* Rare UI'ın görsel dili: kömür zemin, ince kenarlıklı yumuşak kartlar, turuncu vurgu */
+:root {
+  --background: #f6f5f2;
+  --foreground: #161514;
+  --card: #ffffff;
+  --card-foreground: #161514;
+  --popover: #ffffff;
+  --popover-foreground: #161514;
+  --primary: #f4511e;
+  --primary-foreground: #ffffff;
+  --secondary: #efeee9;
+  --secondary-foreground: #161514;
+  --muted: #efeee9;
+  --muted-foreground: #6d6b66;
+  --accent: #efeee9;
+  --accent-foreground: #161514;
+  --destructive: #d93025;
+  --border: #e5e3dd;
+  --input: #e5e3dd;
+  --ring: #f4511e;
+  --radius: 1rem;
+  --surface: #fbfaf8;
+  --success: #1f8a55;
+  --warning: #b8650a;
+}
+
+.dark {
+  --background: #0c0c0c;
+  --foreground: #f2f1ee;
+  --card: #151515;
+  --card-foreground: #f2f1ee;
+  --popover: #171717;
+  --popover-foreground: #f2f1ee;
+  --primary: #ff5b24;
+  --primary-foreground: #ffffff;
+  --secondary: #1d1d1d;
+  --secondary-foreground: #f2f1ee;
+  --muted: #1b1b1b;
+  --muted-foreground: #8f8d88;
+  --accent: #222222;
+  --accent-foreground: #f2f1ee;
+  --destructive: #ff6b5e;
+  --border: #262626;
+  --input: #2a2a2a;
+  --ring: #ff5b24;
+  --surface: #101010;
+  --success: #4fd18b;
+  --warning: #f3a64a;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-surface: var(--surface);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --radius-sm: calc(var(--radius) - 6px);
+  --radius-md: calc(var(--radius) - 4px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+/* Mimari diyagramında istek yolunun akış animasyonu */
+@keyframes arch-flow {
+  to { stroke-dashoffset: -24; }
+}
+.arch-flow { animation: arch-flow 1.1s linear infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .arch-flow { animation: none; }
+}
+
+@layer base {
+  * { @apply border-border; }
+  html { color-scheme: light; }
+  html.dark { color-scheme: dark; }
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-feature-settings: "cv11", "ss01";
+  }
+}
