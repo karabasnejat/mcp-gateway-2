@@ -62,12 +62,13 @@ python -m venv C:\Users\$env:USERNAME\.venvs\mcpgw-poc
 $py = "C:\Users\$env:USERNAME\.venvs\mcpgw-poc\Scripts\python.exe"
 & $py -m pip install -r requirements.txt
 cd ui; npm install; npm run build; cd ..           # yönetim portalı (Node 20+)
-powershell -ExecutionPolicy Bypass -File .\start.ps1   # 11 servis + crawler + seed (registry DB sıfırlanır)
+powershell -ExecutionPolicy Bypass -File .\start.ps1   # 13 servis + crawler + seed (registry DB sıfırlanır)
 powershell -ExecutionPolicy Bypass -File .\start.ps1 -Keep   # registry verisini koru
 ```
 
-Başka bir terminalde uçtan uca test (`scripts/e2e.py`, 40 bölümde **171 kontrol**: Uber referans akışları +
-Muttley, Thrift/TChannel, MCPFx, uygulama grant'leri, maker/checker, Tool Builder, acil kapatma, Cadence, audit, aifx):
+Başka bir terminalde uçtan uca test (`scripts/e2e.py`, 44 bölümde **194 kontrol**: Uber referans akışları +
+Muttley, Thrift/TChannel, MCPFx, uygulama grant'leri, maker/checker, Tool Builder, acil kapatma, Cadence, audit, aifx,
+ekiplerin kendi servislerini kaydetmesi, erişim talepleri ve kaydı silme):
 
 ```powershell
 $env:PYTHONPATH = (Get-Location).Path
@@ -82,22 +83,59 @@ Portal: **http://127.0.0.1:8002/ui** · Portal geliştirme: `cd ui; npm run dev`
 docker compose up --build      # + Jaeger (http://localhost:16686) ve Prometheus (http://localhost:9090)
 ```
 
-## Roller: maker / checker ve uygulamalar
+## Demo senaryosu: bir ekip servisini kaydedip yayına alır
 
-Kimlik IdP JWT'sinden gelir; roller ve ekipler `groups`, uygulama `app` claim'indedir. Portalda sağ üstteki
-kimlik düğmesiyle demo kimlikleri arasında geçilir (`mcpgw/common/personas.py`).
+İki ekibin servisi çalışıyor ama gateway'e **kayıtlı değil**; demoda onları sen kaydedersin:
 
-| Kimlik | Gruplar | Yapabildikleri |
+| Ekip | Servis | Tür | Adres |
+|---|---|---|---|
+| Kart Platformu (`cards-team`) | `cards-service`: kartlar, işlemler, kart bloke | REST + OpenAPI | `http://127.0.0.1:8105` |
+| Hazine & Piyasalar (`treasury-team`) | `fx-markets`: döviz ve mevduat faizleri | native MCP (heartbeat yok) | `http://127.0.0.1:8204/mcp` |
+
+1. **Ece Demir** (`cards.dev`) olarak giriş yap. Panodaki "yayına giden yol" listesinden **Kaydet**: REST servisi,
+   ad `cards-service`, adres `http://127.0.0.1:8105`, "kayıtlı uygulamalar da kullanabilsin" işaretli.
+2. **Şimdi tara**: AutoCrawler (Cadence workflow) OpenAPI'den 4 aracı bulur; hepsi kapalıdır.
+3. Araç kataloğunda `list_cards`, `get_card`, `list_card_transactions`'ı aç (`block_card` kapalı kalsın), panodan
+   **Sunucuyu taslakta aç**, Onay merkezinden **Talep aç**. Ece kendi talebini onaylayamaz.
+4. **Kerem Aydın** (`cards.owner`) olarak gir: zil ve panoda bekleyen talep görünür; diff'i inceleyip **onayla**.
+   Gateway yeni sürümü restart olmadan alır, Muttley yeni servisi registry'den öğrenir.
+5. **Deniz Arslan** (`studio.lead`, GenAI Studio ürün sahibi) olarak gir: **Erişim iste** → GenAI Studio,
+   `cards-service`, `list_cards`, gerekçe.
+6. **Elif Şahin** (`platform.admin`) olarak gir: panodaki "kararını bekleyen erişim talepleri"nden **onayla**.
+7. Playground'da **GenAI Studio agent** ile `cards-service.list_cards` (`C001`) çağır: yürütme izinde kimlik → ABAC →
+   canlı grant → Muttley → DLP (kart numaraları `[REDACTED:card]`) → audit.
+
+Hazine ekibi için aynısı: **Selin Koç** (`treasury.dev`) "Native MCP sunucusu" ile `fx-markets`'i kaydeder,
+**Onur Polat** (`treasury.owner`) onaylar. Bir sunucu taslakta kapatılıp bu değişiklik yayınlandıktan sonra
+ekip **Kaydı sil** ile kaldırabilir; demo tekrar oynanabilir.
+
+## Giriş, roller ve panolar
+
+Landing sayfası oturum açmadan görünür; portalın geri kalanı giriş ister. Giriş ekranı kurumsal SSO'yu taklit eder
+(parola yok; mock IdP seçilen kişiye imzalı JWT verir). Girişten sonra rolüne göre bir pano açılır:
+
+| Pano | Kim | İçerik |
 |---|---|---|
-| `customer.dev` | customer-team, mcp-developer, mcp-registrar | Sunucu kaydı, tarama, araç açma/düzenleme, değişiklik talebi. Kendi talebini onaylayamaz. |
-| `customer.owner` | customer-team, mcp-owner | Diff inceleme, onay/ret, rollback talebi, acil kapatma. Kendi talebini onaylayamaz. |
-| `credit.dev` / `credit.owner` / `knowledge.owner` | ilgili ekip + rol | Kendi ekiplerinin sunucuları için aynısı |
-| `platform.admin` | platform-admins | Uygulama ve grant yönetimi, acil kapatma, her ekip adına maker işleri. **Sahip onayını atlayamaz.** |
-| `studio.agent` | app: genai-studio | Müşteri profili, kredi geçmişi ve dokümanlara izni var |
-| `gpt.agent` | app: akbankgpt | Yalnızca doküman araması |
-| `credit.agent` | app: credit-agent | Kredi geçmişi, skor, krediler + müşteri profili |
-| `other.agent` | app: other-app | Hiç grant'i yok: varsayılan ret (negatif test) |
+| Platform yöneticisi | `platform.admin` (Elif Şahin) | KPI'lar, kararını bekleyen erişim talepleri, ekipler ve üyeleri, bileşen sağlığı, son işlemler, acil kapatma |
+| Servis ekibi | geliştirici ve servis sahipleri | Ekibin sunucuları, 6 adımlı "yayına giden yol", onayını bekleyen / açık talepler, çağrı sayıları |
+| Uygulama sahibi | `studio.lead` (Deniz Arslan) | Uygulamalar ve izinleri, erişim talebi formu, taleplerin durumu, agent'ların en çok kullandığı araçlar |
 
+| Kişi (kurgusal) | Kullanıcı | Ekip | Rol |
+|---|---|---|---|
+| Elif Şahin | `platform.admin` | AI Platform | Platform yöneticisi. Erişim taleplerine karar verir, uygulama kaydeder, acil kapatır. **Sahip onayını atlayamaz.** |
+| Burak Yıldız / Ayşe Kara | `customer.dev` / `customer.owner` | Customer Platform | maker / checker |
+| Can Öztürk / Zehra Aksoy | `credit.dev` / `credit.owner` | Credit Platform | maker / checker |
+| Murat Çelik | `knowledge.owner` | Knowledge Platform | checker |
+| Ece Demir / Kerem Aydın | `cards.dev` / `cards.owner` | Kart Platformu | maker / checker (servis henüz kayıtsız) |
+| Selin Koç / Onur Polat | `treasury.dev` / `treasury.owner` | Hazine & Piyasalar | maker / checker (servis henüz kayıtsız) |
+| Deniz Arslan | `studio.lead` | GenAI Studio | Uygulama sahibi: GenAI Studio ve AkbankGPT için erişim talep eder |
+
+Agent kimlikleri (`studio.agent`, `gpt.agent`, `credit.agent`, `other.agent`) makine kimlikleridir; girişte değil
+Playground, Omni MCP ve `aifx`'te kullanılır. Maker grupları `<ekip>, mcp-developer, mcp-registrar`, checker grupları
+`<ekip>, mcp-owner` şeklindedir (`mcpgw/common/personas.py`).
+
+- **Erişim talepleri:** uygulamanın sahip ekibi talep eder (`POST /v1/access/requests`), platform yöneticisi onaylar ya da
+  reddeder; talep eden kendi talebine karar veremez. Onayda grant oluşur ve hemen etkilidir.
 - **Yaşam döngüsü:** keşfedildi (kapalı) → taslak → talep (diff dondurulur) → onay (dört göz) → yayında → grant → çağrı.
   Talebin tabanı değiştiyse onay `409 stale` döner. Rollback da başka bir sahibin onayladığı bir taleptir.
 - **Acil kapatma:** sahip (mcp-owner) ya da platform yöneticisi sunucuyu canlıdan hemen çıkarır (`kind=emergency`).
@@ -115,13 +153,14 @@ Tailwind ya da harici bileşen kütüphanesi yok; tasarım token'ları `ui/src/s
 
 | Bölüm | Sayfa | İçerik |
 |---|---|---|
-| Genel bakış | | Canlı release, bileşen sağlığı, config dağıtımı (replika senkronu), uçtan uca demo akışı, yayınlanmamış diff |
-| Katalog | Sunucu kaydı | Sunucu kartları (protokol, tier, kaynak, IDL hash, uygulama sayısı), araçlar, ABAC politika editörü, bağlan komutları, acil kapatma, kayıt formu |
+| Landing / Giriş | | Oturumsuz tanıtım sayfası, kurumsal SSO taklidi ve ekiplere göre gruplanmış demo kullanıcıları |
+| Panom | | Role göre pano (yukarıdaki tablo); diğer kullanıcılar için platform özeti |
+| Katalog | Sunucu kaydı | Sunucu kartları (protokol, tier, kaynak, IDL hash, uygulama sayısı), araçlar, ABAC politika editörü, bağlan komutları, acil kapatma, kayıt sihirbazı (REST/OpenAPI, native MCP, 3P), kaydı silme |
 | | Araç kataloğu | Durumlar (yayında / taslak / onay bekliyor / kapalı), Uber Figure 4 tarzı araç yapılandırma JSON editörü |
 | | Otomatik keşif | Cadence workflow çalıştırmaları ve olay geçmişi, "Şimdi tara" sinyali, MCPFx heartbeat tablosu, OpenAPI'den aday araç içe aktarma |
 | | Araç oluşturucu | REST operasyonu → MCP aracı (canlı önizleme) |
 | Yönetişim | Onay merkezi | Talep açma, onay kuyruğu (yan yana diff), yayın geçmişi, "buna dön" |
-| | Erişim yönetimi | Uygulama kartları, uygulama × araç matrisi (sunucu geneli `*` dahil) |
+| | Erişim yönetimi | Erişim talepleri (karar), uygulama kartları, uygulama × araç matrisi (sunucu geneli `*` dahil) |
 | | Denetim & güvenlik | Güvenlik kontrolleri, kontrol düzlemi denetim kaydı, reddedilen çağrılar |
 | Çalışma zamanı | Playground | Seçilen kimlikle gerçek JSON-RPC; katman katman yürütme izi (audit + OpenTelemetry span'leri) |
 | | Omni MCP | discover_servers → discover_tools → get_tool_schema → invoke_tool sihirbazı, bağlam boyutu karşılaştırması |
@@ -184,7 +223,8 @@ claude mcp add --transport http mcp-omni http://127.0.0.1:8080/omni/mcp --header
 | registry | 8002 | `/ui`, `/docs`, `/v1/...` |
 | idp | 8001 | `/token`, `/token-exchange`, `/.well-known/jwks.json` |
 | muttley | 8300 / 8301 / 8302 | HTTP / gRPC / TChannel, `/debug/routes` |
-| customer-http / credit-tchannel / document-native | 8103 / 8104 / 8203 | Akbank mock backend'leri |
+| customer-http / credit-tchannel / document-native | 8103 / 8104 / 8203 | Akbank mock backend'leri (katalogda) |
+| cards-http / fx-native | 8105 / 8204 | Henüz kayıtsız ekip servisleri (demoda portaldan kaydedilir) |
 | users-http / trips-grpc / logs-native / issues-3p | 8101 / 50051 / 8201 / 8202 | Uber referans mock'ları |
 | jaeger / prometheus (docker) | 16686 / 9090 | |
 
@@ -203,7 +243,8 @@ mcpgw/muttley     service mesh mock'u (HTTP, gRPC, TChannel)
 mcpgw/mcpfx.py    native MCP çerçevesi (heartbeat metriği)
 mcpgw/aifx.py     Code Mode CLI
 ui/               yönetim portalı (React + Akbank CodeWiki tasarım sistemi)
-mocks/            customer_http, credit_tchannel, document_native, users_http, trips_grpc, logs_native, jira_3p
+mocks/            customer_http, credit_tchannel, document_native, cards_http, fx_native, users_http, trips_grpc,
+                  logs_native, jira_3p
 scripts/          run_all, seed, e2e, get_token
 ```
 

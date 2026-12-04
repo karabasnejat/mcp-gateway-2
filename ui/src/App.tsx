@@ -1,11 +1,13 @@
-import type { ComponentType } from "react"
+import { useEffect, useState, type ComponentType } from "react"
 import {
-  Activity, ArrowUpRight, Bell, BookOpen, Bot, CircleHelp, ClipboardCheck, Compass, Hammer, KeyRound, LayoutGrid,
-  Network, PlayCircle, Radar, ShieldCheck, Sparkles, UserRound, Wrench, type LucideIcon,
+  Activity, ArrowUpRight, Bell, BookOpen, ChevronDown, CircleHelp, ClipboardCheck, Compass, Hammer, KeyRound, LayoutDashboard,
+  LayoutGrid, LogIn, LogOut, Network, PlayCircle, Radar, Repeat, ShieldCheck, Sparkles, Wrench, type LucideIcon,
 } from "lucide-react"
 import { useStore } from "@/store"
-import { Dialog, Logo, PageHead, ROLE_LABEL, SectionTabs, Toast, go, initials, useRoute } from "@/ui"
-import { Overview } from "@/pages/overview"
+import { Avatar, Logo, PageHead, ROLE_LABEL, SectionTabs, Toast, go, useRoute } from "@/ui"
+import { Dashboard } from "@/pages/dashboard"
+import { Landing } from "@/pages/landing"
+import { Login } from "@/pages/login"
 import { ServerRegistry } from "@/pages/servers"
 import { ToolCatalog } from "@/pages/tools"
 import { AutoDiscovery } from "@/pages/discovery"
@@ -97,9 +99,43 @@ function UtilityBar() {
   )
 }
 
+function UserMenu() {
+  const { me, signOut } = useStore()
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    if (!open) return
+    const close = () => setOpen(false)
+    window.addEventListener("click", close)
+    return () => window.removeEventListener("click", close)
+  }, [open])
+  if (!me) return null
+  const team = me.teams.find((t) => me.team_names[t]) ?? me.teams[0] ?? (me.is_admin ? "ai-platform" : "")
+  return (
+    <div className="user-menu" onClick={(e) => e.stopPropagation()}>
+      <button className="access-chip" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <Avatar name={me.name} team={team} size={28} />
+        <span className="chip-text">{me.name}<small>{me.team_names[team] ?? ROLE_LABEL[me.role]}</small></span>
+        <ChevronDown size={16} />
+      </button>
+      {open && (
+        <div className="menu" role="menu">
+          <div className="menu-head">
+            <strong>{me.name}</strong>
+            <small>{me.title} · {ROLE_LABEL[me.role] ?? me.role}</small>
+            <div className="repo-tags" style={{ margin: "8px 0 0" }}>{me.groups.map((g) => <span key={g} className="tag">{g}</span>)}</div>
+          </div>
+          <a href="#/" onClick={() => setOpen(false)}><LayoutDashboard />Panom</a>
+          <a href="#/login" onClick={() => setOpen(false)}><Repeat />Başka kullanıcıyla giriş</a>
+          <button onClick={() => { signOut(); setOpen(false); go("/") }}><LogOut />Çıkış yap</button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function Header({ route }: { route: string }) {
-  const { me, persona, releases, canApprove, setPersonaOpen } = useStore()
-  const waiting = releases.filter(canApprove).length
+  const { me, releases, canApprove, accessRequests } = useStore()
+  const waiting = releases.filter(canApprove).length + (me?.is_admin ? accessRequests.filter((r) => r.status === "pending").length : 0)
   const active = route === "/" ? "overview" : ALL_PAGES.find((p) => route.startsWith(p.path))?.section.key
   return (
     <header className="site-header">
@@ -107,69 +143,30 @@ function Header({ route }: { route: string }) {
         <a className="brand" href="#/" aria-label="Akbank MCP Gateway ana sayfa">
           <Logo /><span className="brand-product">MCP Gateway</span>
         </a>
-        <nav className="main-nav" aria-label="Ana gezinme">
-          <a className={`nav-link ${active === "overview" ? "active" : ""}`} href="#/">Genel bakış</a>
-          {SECTIONS.map((s) => (
-            <a key={s.key} className={`nav-link ${active === s.key ? "active" : ""}`} href={`#${s.pages[0].path}`}>{s.label}</a>
-          ))}
-        </nav>
+        {me && (
+          <nav className="main-nav" aria-label="Ana gezinme">
+            <a className={`nav-link ${active === "overview" ? "active" : ""}`} href="#/">Panom</a>
+            {SECTIONS.map((s) => (
+              <a key={s.key} className={`nav-link ${active === s.key ? "active" : ""}`} href={`#${s.pages[0].path}`}>{s.label}</a>
+            ))}
+          </nav>
+        )}
         <div className="header-actions">
-          <button className="icon-button" title="Onayını bekleyen talepler" aria-label="Onayını bekleyen talepler"
-            onClick={() => go("/governance/approvals")}>
-            <Bell />{waiting > 0 && <span className="count">{waiting}</span>}
-          </button>
-          <button className={`access-chip ${me ? "" : "none"}`} onClick={() => setPersonaOpen(true)}>
-            {me ? (
-              <>
-                <span className="avatar-dot">{initials(persona?.label ?? me.sub)}</span>
-                <span className="chip-text">{persona?.label ?? me.sub}<small>{ROLE_LABEL[me.role] ?? me.role}</small></span>
-                <span className="dot" />
-              </>
-            ) : (<><UserRound />Kimlik seç</>)}
-          </button>
-          <a className="icon-button" href="#/architecture/guide" title="Kullanım kılavuzu" aria-label="Kullanım kılavuzu"><CircleHelp /></a>
+          {me ? (
+            <>
+              <button className="icon-button" title="Kararını bekleyen talepler" aria-label="Kararını bekleyen talepler"
+                onClick={() => go(me.is_admin ? "/" : "/governance/approvals")}>
+                <Bell />{waiting > 0 && <span className="count">{waiting}</span>}
+              </button>
+              <a className="icon-button" href="#/architecture/guide" title="Kullanım kılavuzu" aria-label="Kullanım kılavuzu"><CircleHelp /></a>
+              <UserMenu />
+            </>
+          ) : (
+            <button className="primary" onClick={() => go("/login")}><LogIn />Giriş yap</button>
+          )}
         </div>
       </div>
     </header>
-  )
-}
-
-function PersonaDialog() {
-  const { personas, persona, me, personaOpen, setPersonaOpen, switchPersona, signOut, notify } = useStore()
-  const groups: [string, (r: string) => boolean][] = [
-    ["Akbank · ekipler", (r) => ["developer", "owner", "admin"].includes(r)],
-    ["Akbank · uygulama agent'ları", (r) => r === "agent"],
-  ]
-  const akbank = personas.filter((p) => !["alice", "maya", "omer"].includes(p.key))
-  const uber = personas.filter((p) => ["alice", "maya", "omer"].includes(p.key))
-  const item = (p: typeof personas[number]) => (
-    <button key={p.key} className={`persona ${persona?.key === p.key ? "active" : ""}`}
-      onClick={async () => {
-        try { await switchPersona(p.key); setPersonaOpen(false) } catch (e) { notify(String(e), "error") }
-      }}>
-      <span className="avatar-dot">{p.actor_type === "agent" ? <Bot size={16} /> : initials(p.label)}</span>
-      <span><strong>{p.label}</strong> <span className="tag">{p.key}</span><small>{p.note}</small></span>
-      <span className="tag">{p.app ? `app: ${p.app}` : p.team}</span>
-    </button>
-  )
-  return (
-    <Dialog open={personaOpen} onClose={() => setPersonaOpen(false)} title="Kimlik seç"
-      subtitle="Geliştirme kimlikleri · mock IdP · yetkiyi backend token'dan belirler">
-      <div className="persona-list">
-        {groups.map(([label, f]) => (
-          <div key={label} className="stack" style={{ gap: 8 }}>
-            <div className="group-label">{label}</div>
-            {akbank.filter((p) => f(p.role)).map(item)}
-          </div>
-        ))}
-        <div className="group-label">Uber referans senaryosu</div>
-        {uber.map(item)}
-      </div>
-      <div className="dialog-actions">
-        {me && <button className="outline" onClick={() => { signOut(); setPersonaOpen(false) }}>Çıkış (salt okunur)</button>}
-        <button className="primary" onClick={() => setPersonaOpen(false)}>Kapat</button>
-      </div>
-    </Dialog>
   )
 }
 
@@ -197,16 +194,25 @@ function Footer() {
 
 export default function App() {
   const route = useRoute()
-  const { offline } = useStore()
+  const { offline, me, loading } = useStore()
   const path = route.split("?")[0]
   const page = ALL_PAGES.find((p) => p.path === path) ?? ALL_PAGES.find((p) => path.startsWith(p.path + "/"))
+
+  // Oturum yoksa: "/" landing, diğer her şey giriş ekranı (geri dönüş adresiyle)
+  useEffect(() => {
+    if (!loading && !me && path !== "/" && path !== "/login") go(`/login?next=${encodeURIComponent(route)}`)
+  }, [loading, me, path, route])
+
+  if (path === "/login") return <><Login /><Toast /></>
+  if (loading) return null
+
   return (
     <>
       <UtilityBar />
-      <Header route={route} />
+      <Header route={path} />
       {offline && <div className="offline">Registry'ye ulaşılamıyor; yeniden bağlanmaya çalışılıyor…</div>}
       <main id="main">
-        {!page ? <Overview /> : (
+        {!me ? <Landing /> : !page ? <Dashboard /> : (
           <div className="view" key={page.path}>
             <PageHead title={page.title} desc={page.desc} eyebrow={page.section.label} />
             <section className="catalog">
@@ -219,7 +225,6 @@ export default function App() {
         )}
       </main>
       <Footer />
-      <PersonaDialog />
       <Toast />
     </>
   )

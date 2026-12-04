@@ -132,9 +132,16 @@ def manual_services(http: httpx.Client) -> list[dict]:
     for srv in r.json():
         if srv.get("source") != "manual":
             continue
-        idl = {"type": "mcp", "audience": srv.get("audience")} if srv["kind"] == "thirdparty" else {"type": "native"}
+        if srv["kind"] == "http":  # ekibin REST servisi: kayıttaki OpenAPI adresinden
+            idl = {"type": "openapi", "url": srv.get("openapi_url") or srv["upstream"].rstrip("/") + "/openapi.json"}
+        elif srv["kind"] == "thirdparty":
+            idl = {"type": "mcp", "audience": srv.get("audience")}
+        else:
+            idl = {"type": "native"}
+        keep = {"openapi_url": srv["openapi_url"]} if srv.get("openapi_url") else {}  # kayıttaki config korunur
         out.append({"name": srv["name"], "kind": srv["kind"], "upstream": srv["upstream"], "owner_team": srv["owner_team"],
-                    "description": srv["description"], "tier": srv.get("tier", 3), "idl": idl, "source": "manual"})
+                    "description": srv["description"], "tier": srv.get("tier", 3), "idl": idl, "source": "manual",
+                    "config_extra": keep})
     return out
 
 
@@ -144,6 +151,7 @@ def sync_service(svc: dict, http: httpx.Client, enricher: Enricher, wf: Workflow
     name = svc["name"]
     drafts, config = wf.activity("FetchIDL", lambda: discover(svc, http), max_attempts=2,
                                  service=name, idl=svc["idl"]["type"])
+    config = {**svc.get("config_extra", {}), **config}
 
     def upsert_server() -> dict:
         r = http.put(f"/v1/servers/{name}", json={

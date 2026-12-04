@@ -1,7 +1,7 @@
 // Akbank CodeWiki tasarım dilindeki paylaşılan bileşenler.
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import {
-  Bot, Boxes, Check, CircleAlert, CircleCheck, CircleDashed, Clock, Copy, Globe, Network, Radio, Search, Server,
+  Boxes, Check, CircleAlert, CircleCheck, CircleDashed, Clock, Copy, Globe, Network, Radio, Search, Server,
   ShieldCheck, UserRound, X, type LucideIcon,
 } from "lucide-react"
 import type { DiffEntry, Kind, ToolStatus } from "@/api"
@@ -36,7 +36,7 @@ export const KIND: Record<Kind, { label: string; icon: LucideIcon; wire: string 
 }
 export const ROLE_LABEL: Record<string, string> = {
   admin: "Platform yöneticisi", owner: "Sahip (checker)", developer: "Geliştirici (maker)", agent: "Uygulama agent'ı",
-  viewer: "Görüntüleyici", user: "Kullanıcı",
+  viewer: "Görüntüleyici", user: "Kullanıcı", app_owner: "Uygulama sahibi",
 }
 const STATUS: Record<ToolStatus, { label: string; cls: string; icon: LucideIcon }> = {
   published: { label: "Yayında", cls: "ok", icon: CircleCheck },
@@ -52,6 +52,19 @@ export function StatusBadge({ status }: { status: ToolStatus }) {
 
 export function Badge({ kind = "muted", children, icon: Icon }: { kind?: string; children: ReactNode; icon?: LucideIcon }) {
   return <span className={`badge ${kind}`}>{Icon && <Icon />}{children}</span>
+}
+
+const TEAM_COLOR: Record<string, string> = {
+  "ai-platform": "c2", "customer-team": "c1", "credit-team": "c3", "knowledge-team": "c4", "cards-team": "c6",
+  "treasury-team": "c5", "genai-studio-team": "c7",
+}
+export const teamColor = (team: string) => TEAM_COLOR[team] ?? "c2"
+export function Avatar({ name, team, size }: { name: string; team: string; size?: number }) {
+  return (
+    <span className={`avatar ${teamColor(team)}`} style={size ? { width: size, height: size, fontSize: size / 3 } : undefined}>
+      {initials(name)}
+    </span>
+  )
 }
 
 export const initials = (s: string) => s.split(/[.\s-]/).filter(Boolean).slice(0, 2).map((x) => x[0]?.toUpperCase()).join("")
@@ -73,7 +86,8 @@ export function ago(v: string | number | null | undefined): string {
 
 // ---------- yapı taşları ----------
 export function PageHead({ title, desc, eyebrow }: { title: string; desc: string; eyebrow?: string }) {
-  const { me, persona, setPersonaOpen } = useStore()
+  const { me } = useStore()
+  const team = me ? me.teams.find((t) => me.team_names[t]) ?? me.teams[0] ?? (me.is_admin ? "ai-platform" : "") : ""
   return (
     <div className="wrap page-head">
       <div>
@@ -82,12 +96,12 @@ export function PageHead({ title, desc, eyebrow }: { title: string; desc: string
         <p>{desc}</p>
       </div>
       <div className="access-card">
-        <span className="ac-icon">{me?.actor_type === "agent" ? <Bot /> : <UserRound />}</span>
+        {me ? <Avatar name={me.name} team={team} size={40} /> : <span className="ac-icon">{<UserRound />}</span>}
         <div>
-          <small>{me ? (ROLE_LABEL[me.role] ?? me.role).toUpperCase() : "KİMLİK SEÇİLMEDİ"}</small>
-          <strong>{me ? persona?.label ?? me.sub : "Salt okunur görünüm"}</strong>
+          <small>{me ? `${(ROLE_LABEL[me.role] ?? me.role).toUpperCase()} · ${me.team_names[team] ?? team}` : "OTURUM YOK"}</small>
+          <strong>{me ? me.name : "Salt okunur görünüm"}</strong>
         </div>
-        <button className="outline small" onClick={() => setPersonaOpen(true)}>{me ? "Değiştir" : "Kimlik seç"}</button>
+        <button className="outline small" onClick={() => go("/login")}>{me ? "Kullanıcı değiştir" : "Giriş yap"}</button>
       </div>
     </div>
   )

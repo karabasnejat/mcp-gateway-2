@@ -156,6 +156,7 @@ async def main() -> None:
     await phase6(alice)
     await phase7(alice)
     await phase_akbank()
+    await phase_teams()
 
     print(f"\n{'ALL PASSED' if not failures else f'{len(failures)} FAILED'}")
     sys.exit(1 if failures else 0)
@@ -809,6 +810,114 @@ async def phase_akbank() -> None:
                          capture_output=True, text=True, env=env, timeout=60)
     check(out.returncode == 0 and "credit-management.get_credit_history" in out.stdout
           and "document-management" not in out.stdout, "aifx search only shows granted tools")
+
+
+def _publish_as(maker: str, checker: str, message: str) -> bool:
+    """maker talep açar, checker onaylar. Fark yoksa False."""
+    r = httpx.post(f"{R}/v1/releases", json={"message": message}, headers=hdr(maker))
+    if r.status_code == 409 and "nothing to publish" in r.text:
+        return False
+    r.raise_for_status()
+    v = httpx.get(f"{GW}/healthz").json()["config_version"]
+    httpx.post(f"{R}/v1/releases/{r.json()['id']}/approve", headers=hdr(checker)).raise_for_status()
+    return wait_for_config_change(v)
+
+
+def _decommission(name: str, dev_: str, own_: str) -> int:
+    """Sunucuyu taslakta kapatır, bu değişikliği yayınlar ve kaydı siler. DELETE durum kodunu döner."""
+    httpx.post(f"{R}/v1/servers/{name}/disable", headers=hdr(dev_)).raise_for_status()
+    _publish_as(dev_, own_, f"decommission {name}")
+    return httpx.delete(f"{R}/v1/servers/{name}", headers=hdr(dev_)).status_code
+
+
+async def phase_teams() -> None:
+    from mcpgw.crawler.enrich import Enricher
+    from mcpgw.crawler.job import run_once
+    cdev, cown, tdev, town = (persona(k) for k in ("cards.dev", "cards.owner", "treasury.dev", "treasury.owner"))
+    lead, admin_tok, studio, gpt = (persona(k) for k in ("studio.lead", "platform.admin", "studio.agent", "gpt.agent"))
+
+    # Demo ortamında ekipler bu sunucuları portaldan zaten kaydetmiş olabilir: önce temiz duruma getir
+    for name, dev_, own_ in (("cards-service", cdev, cown), ("fx-markets", tdev, town)):
+        if httpx.get(f"{R}/v1/servers/{name}").status_code == 200:
+            _decommission(name, dev_, own_)
+
+    print("41) Kart Platformu registers its own REST service (not in the IDL catalog)")
+    reg = {"name": "cards-service", "kind": "http", "upstream": "http://127.0.0.1:8105", "owner_team": "cards-team",
+           "description": "Card inventory, limits and transactions (Cards Platform).", "tier": 2, "allow_apps": True}
+    r = httpx.post(f"{R}/v1/servers", json={**reg, "owner_team": "customer-team"}, headers=hdr(cdev))
+    check(r.status_code == 403, "cards.dev cannot register for another team")
+    r = httpx.post(f"{R}/v1/servers", json=reg, headers=hdr(cdev))
+    check(r.status_code == 201 and r.json()["openapi_url"].endswith("/openapi.json") and not r.json()["enabled"],
+          "cards-service registered (REST, disabled, OpenAPI URL defaulted)")
+    await asyncio.to_thread(run_once, Enricher())
+    tools = {t["name"]: t for t in httpx.get(f"{R}/v1/servers/cards-service").json()["tools"]}
+    check(set(tools) == {"list_cards", "get_card", "list_card_transactions", "block_card"}
+          and not any(t["enabled"] for t in tools.values()), f"crawler found the tools from OpenAPI: {sorted(tools)}")
+    for t in ("list_cards", "get_card", "list_card_transactions"):
+        httpx.post(f"{R}/v1/servers/cards-service/tools/{t}/enable", headers=hdr(cdev)).raise_for_status()
+    httpx.post(f"{R}/v1/servers/cards-service/enable", headers=hdr(cdev)).raise_for_status()
+    p = httpx.post(f"{R}/v1/releases", json={"message": "onboard cards-service"}, headers=hdr(cdev)).json()["id"]
+    check(httpx.post(f"{R}/v1/releases/{p}/approve", headers=hdr(cdev)).status_code == 403, "maker cannot approve")
+    v = httpx.get(f"{GW}/healthz").json()["config_version"]
+    httpx.post(f"{R}/v1/releases/{p}/approve", headers=hdr(cown)).raise_for_status()
+    check(wait_for_config_change(v), "cards.owner approves -> /cards-service/mcp is live")
+    deadline, routed = time.time() + 8, False
+    while time.time() < deadline and not routed:
+        routed = any(x["service"] == "cards-service" and x["source"] == "registry"
+                     for x in httpx.get("http://127.0.0.1:8300/debug/routes").json()["routes"])
+        time.sleep(0.5)
+    check(routed, "Muttley learned the new service from the registry (service discovery)")
+
+    print("42) GenAI Studio requests access, platform admin approves")
+    r = httpx.post(f"{R}/v1/access/requests", headers=hdr(cdev),
+                   json={"app": "genai-studio", "server": "cards-service", "tool": "list_cards", "reason": "x"})
+    check(r.status_code == 403, "only the application's own team can request access")
+    res = await call("cards-service", studio, "list_cards", {"customer_id": "C001"})
+    check(res.is_error and "no grant" in res.content[0].text, "before approval: denied (default deny)")
+    r = httpx.post(f"{R}/v1/access/requests", headers=hdr(lead),
+                   json={"app": "genai-studio", "server": "cards-service", "tool": "list_cards",
+                         "reason": "Kart asistanı: müşterinin kartlarını listeler"})
+    rid = r.json().get("id")
+    check(r.status_code == 201 and r.json()["status"] == "pending", f"studio.lead opened access request #{rid}")
+    check(httpx.post(f"{R}/v1/access/requests/{rid}/approve", headers=hdr(lead)).status_code == 403,
+          "the requester cannot approve")
+    r = httpx.post(f"{R}/v1/access/requests/{rid}/approve", headers=hdr(admin_tok), json={"note": "ok"})
+    check(r.status_code == 200 and r.json()["status"] == "approved", "platform admin approved -> grant created")
+    res = await call("cards-service", studio, "list_cards", {"customer_id": "C001"})
+    sc = res.structured_content or {}
+    check(not res.is_error and sc.get("total") == 2 and sc["cards"][0]["card_number"] == "[REDACTED:card]",
+          "GenAI Studio lists cards; PAN masked by DLP")
+    seen = httpx.get("http://127.0.0.1:8105/debug/last-caller").json()
+    check(seen.get("rpc-caller") == "mcp-gateway" and seen.get("x-caller-app") == "genai-studio",
+          "call reached cards-service through Muttley")
+    res = await call("cards-service", gpt, "list_cards", {"customer_id": "C001"})
+    check(res.is_error and "access denied" in res.content[0].text, "AkbankGPT (no request, no grant) is denied")
+
+    print("43) Hazine registers its native MCP server (no MCPFx heartbeat)")
+    reg = {"name": "fx-markets", "kind": "native", "upstream": "http://127.0.0.1:8204/mcp", "owner_team": "treasury-team",
+           "description": "FX and deposit rates (Treasury).", "tier": 2, "allow_apps": True}
+    r = httpx.post(f"{R}/v1/servers", json=reg, headers=hdr(tdev))
+    check(r.status_code == 201 and r.json()["kind"] == "native", "fx-markets registered")
+    await asyncio.to_thread(run_once, Enricher())
+    tools = {t["name"] for t in httpx.get(f"{R}/v1/servers/fx-markets").json()["tools"]}
+    check(tools == {"get_fx_rate", "list_fx_rates", "get_deposit_rates"}, f"tools from listTools: {sorted(tools)}")
+    for t in sorted(tools):
+        httpx.post(f"{R}/v1/servers/fx-markets/tools/{t}/enable", headers=hdr(tdev)).raise_for_status()
+    httpx.post(f"{R}/v1/servers/fx-markets/enable", headers=hdr(tdev)).raise_for_status()
+    check(_publish_as(tdev, town, "onboard fx-markets"), "treasury.owner approved -> live")
+    res = await call("fx-markets", tdev, "get_fx_rate", {"pair": "USDTRY"})
+    sc = res.structured_content or {}
+    check(not res.is_error and sc.get("buy") == 41.82 and sc.get("served_for") == "treasury.dev",
+          "team member calls get_fx_rate through the native proxy")
+    check(await tool_names("fx-markets", studio) == [], "applications see nothing until a grant exists")
+
+    print("44) decommission: disable, publish, deregister (demo can be replayed)")
+    r = httpx.delete(f"{R}/v1/servers/fx-markets", headers=hdr(tdev))
+    check(r.status_code == 409, "a live server cannot be deregistered")
+    for name, dev_, own_ in (("cards-service", cdev, cown), ("fx-markets", tdev, town)):
+        check(_decommission(name, dev_, own_) == 204, f"{name} deregistered by its team")
+    grants = {a["name"]: a["grants"] for a in httpx.get(f"{R}/v1/applications").json()}
+    check("cards-service" not in grants["genai-studio"], "its grants are removed too")
 
 
 if __name__ == "__main__":

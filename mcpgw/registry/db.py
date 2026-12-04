@@ -92,6 +92,22 @@ class Grant(SQLModel, table=True):
     created_at: datetime = Field(default_factory=_now)
 
 
+class AccessRequest(SQLModel, table=True):
+    """Uygulama sahibinin bir araç için erişim talebi. Platform yöneticisi onaylarsa grant oluşur."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    app: str = Field(index=True)
+    server: str
+    tool: str = "*"
+    reason: str = ""
+    requested_by: str
+    status: str = "pending"  # pending | approved | rejected
+    decided_by: str | None = None
+    decision_note: str = ""
+    created_at: datetime = Field(default_factory=_now)
+    decided_at: datetime | None = None
+
+
 class AuditEvent(SQLModel, table=True):
     """Kontrol düzlemindeki her yazma işleminin kaydı (kim, ne, neye). Ham PII tutulmaz."""
 

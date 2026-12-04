@@ -8,7 +8,7 @@ const STATUSES: (ToolStatus | "all")[] = ["all", "published", "draft", "pending"
 const LABEL: Record<string, string> = { all: "Tümü", published: "Yayında", draft: "Taslak", pending: "Onay bekliyor", disabled: "Kapalı" }
 
 export function ToolCatalog() {
-  const { tools, canManage, run } = useStore()
+  const { tools, servers, canManage, run } = useStore()
   const [q, setQ] = useState(queryParam("q"))
   const [status, setStatus] = useState<ToolStatus | "all">("all")
   const [editing, setEditing] = useState<{ server: string; tool: string } | null>(null)
@@ -43,7 +43,9 @@ export function ToolCatalog() {
                   </td>
                   <td><span className="mono">{t.server}</span><div className="muted" style={{ fontSize: 11 }}>{t.owner_team} · tier {t.tier}</div></td>
                   <td><span className="tag">{KIND[t.server_kind].label}</span></td>
-                  <td><StatusBadge status={t.status} />{t.pending_release && <div className="muted" style={{ fontSize: 11 }}>talep #{t.pending_release}</div>}</td>
+                  <td><StatusBadge status={t.status} />{t.pending_release && <div className="muted" style={{ fontSize: 11 }}>talep #{t.pending_release}</div>}
+                    {t.enabled && !servers.find((s) => s.name === t.server)?.enabled && (
+                      <div style={{ fontSize: 11, color: "var(--amber)" }}>sunucu taslakta kapalı</div>)}</td>
                   <td>{t.apps.length ? t.apps.map((a) => <span key={a} className="tag" style={{ marginRight: 4 }}>{a}</span>) : <span className="muted">—</span>}</td>
                   <td><span className="tag">{t.origin === "builder" ? "builder" : t.description_source.split(":")[0]}</span>{t.has_overrides && <span className="tag">override</span>}</td>
                   <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>

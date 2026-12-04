@@ -92,11 +92,17 @@ export type Me = {
   is_owner: boolean
   can_register: boolean
   teams: string[]
-  role: "admin" | "owner" | "developer" | "agent" | "viewer"
+  role: "admin" | "owner" | "developer" | "agent" | "viewer" | "app_owner"
+  name: string
+  title: string
+  apps_owned: string[]
+  team_names: Record<string, string>
 }
 
 export type Persona = {
   key: string
+  name: string
+  title: string
   label: string
   team: string
   role: string
@@ -114,6 +120,30 @@ export type Application = {
   description: string
   created_by: string
   grants: Record<string, string[]>
+}
+
+export type Team = {
+  key: string
+  name: string
+  kind: "platform" | "service" | "consumer"
+  about: string
+  servers: string[]
+  tools: number
+  tools_enabled: number
+  members: { key: string; name: string; title: string; role: string }[]
+}
+export type AccessRequest = {
+  id: number
+  app: string
+  server: string
+  tool: string
+  reason: string
+  requested_by: string
+  status: "pending" | "approved" | "rejected"
+  decided_by: string | null
+  decision_note: string
+  created_at: string
+  decided_at: string | null
 }
 
 export type Changes = { live_release: number; changes: DiffEntry[]; servers: string[] }
@@ -225,6 +255,13 @@ export const api = {
   buildTool: (srv: string, body: Record<string, unknown>) => request<ServerTool>("POST", `/v1/servers/${enc(srv)}/tools`, body),
   policy: (srv: string, policy: Policy) => request<Server>("PUT", `/v1/servers/${enc(srv)}/policy`, policy),
   register: (body: Record<string, unknown>) => request<Server>("POST", "/v1/servers", body),
+  teams: () => request<Team[]>("GET", "/v1/teams"),
+  accessRequests: () => request<AccessRequest[]>("GET", "/v1/access/requests"),
+  requestAccess: (body: { app: string; server: string; tool: string; reason: string }) =>
+    request<AccessRequest>("POST", "/v1/access/requests", body),
+  decideAccess: (id: number, approve: boolean, note = "") =>
+    request<AccessRequest>("POST", `/v1/access/requests/${id}/${approve ? "approve" : "reject"}`, { note }),
+  deregister: (name: string) => request<null>("DELETE", `/v1/servers/${enc(name)}`),
   applications: () => request<Application[]>("GET", "/v1/applications"),
   createApp: (body: Record<string, unknown>) => request<Application>("POST", "/v1/applications", body),
   setGrant: (app: string, server: string, tool: string, allowed: boolean) =>

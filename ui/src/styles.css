@@ -349,3 +349,76 @@ footer .wrap { display: flex; align-items: center; justify-content: space-betwee
   .access-chip .chip-text { display: none }
   .page-head h1 { font-size: 28px }
 }
+
+/* ---------- giriş ekranı ---------- */
+.login-shell { min-height: 100vh; display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(420px, .95fr); background: var(--base) }
+.login-aside { position: relative; overflow: hidden; background: linear-gradient(150deg, #dc0005 0%, #a80004 55%, #6e0003 100%); color: #fff; padding: clamp(28px, 4vw, 56px); display: flex; flex-direction: column; justify-content: space-between; gap: 32px }
+.login-aside:before { content: ''; position: absolute; right: -20%; bottom: -30%; width: 80%; height: 90%; border-radius: 50%; background: radial-gradient(closest-side, #ffffff1f, transparent) }
+.login-aside .logo-chip { display: inline-flex; align-items: center; gap: 14px; background: #fff; border-radius: 12px; padding: 10px 16px; width: max-content; box-shadow: 0 10px 30px #0003 }
+.login-aside .logo-chip span { color: var(--ink); font-weight: 600; border-left: 1px solid var(--line); padding-left: 14px }
+.login-aside h1 { font-size: clamp(32px, 3.4vw, 50px); line-height: 1.1; margin: 0 0 14px; letter-spacing: -.02em; font-weight: 700 }
+.login-aside p { color: #ffffffd9; font-size: 15px; max-width: 520px; margin: 0 }
+.login-points { list-style: none; padding: 0; margin: 26px 0 0; display: grid; gap: 14px }
+.login-points li { display: flex; gap: 12px; align-items: flex-start; font-size: 14px; color: #fffffff0 }
+.login-points svg { width: 20px; height: 20px; flex-shrink: 0; margin-top: 1px }
+.login-aside small { font: 10px var(--mono); color: #ffffffb3; position: relative }
+.login-main { padding: clamp(24px, 4vw, 56px); display: flex; flex-direction: column; gap: 22px; overflow: auto; max-height: 100vh }
+.login-main h2 { font-size: 28px; margin: 0 }
+.login-card { border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 22px; background: #fff; box-shadow: 0 20px 60px #2c2b320d }
+.sso-btn { width: 100%; justify-content: center; min-height: 52px; font-size: 15px }
+.divider { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 11px; font-family: var(--mono); letter-spacing: .06em; margin: 16px 0 }
+.divider:before, .divider:after { content: ''; height: 1px; flex: 1; background: var(--line) }
+.user-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px }
+.user-tile { display: grid; grid-template-columns: 40px 1fr; gap: 12px; align-items: center; text-align: left; border: 1px solid var(--line); border-radius: 12px; background: #fff; padding: 12px 14px; transition: border-color .15s, transform .15s }
+.user-tile:hover { border-color: var(--brand); transform: translateY(-1px) }
+.user-tile .avatar { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 13px; color: #fff; background: var(--brand) }
+.user-tile strong { display: block; font-size: 14px }
+.user-tile small { display: block; font-size: 11px; color: var(--muted) }
+.user-tile .tag { margin-top: 4px; display: inline-block }
+.avatar.c1 { background: #dc0005 } .avatar.c2 { background: #2c2b32 } .avatar.c3 { background: #087b87 }
+.avatar.c4 { background: #19704b } .avatar.c5 { background: #9a5b00 } .avatar.c6 { background: #6b4bd8 } .avatar.c7 { background: #1f5fa8 }
+.team-block { display: grid; gap: 8px }
+.team-block-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px }
+.team-block-head h3 { font-size: 13px; margin: 0 }
+.team-block-head span { font-size: 11px; color: var(--muted) }
+
+/* ---------- landing ---------- */
+.landing-hero { background: linear-gradient(180deg, #fff 0%, #fff6f6 100%) }
+.role-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px }
+.role-card { background: #fff; border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 24px; display: flex; flex-direction: column; gap: 10px }
+.role-card .feature-icon { width: 48px; height: 48px; border-radius: 12px; display: grid; place-items: center; background: var(--brand-soft); color: var(--brand) }
+.role-card h3 { font-size: 18px; margin: 4px 0 0 }
+.role-card p { margin: 0; color: var(--muted); font-size: 13px }
+.role-card ul { margin: 4px 0 0; padding-left: 18px; color: var(--ink); font-size: 13px; display: grid; gap: 4px }
+.cta-band { background: var(--ink); color: #fff; border-radius: var(--radius-lg); padding: 32px; display: flex; justify-content: space-between; align-items: center; gap: 20px; flex-wrap: wrap }
+.cta-band h2 { margin: 0 0 6px; font-size: 24px }
+.cta-band p { margin: 0; color: #ffffffb3 }
+
+/* ---------- panolar ---------- */
+.dash-head { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding-block: clamp(24px, 3vw, 36px) 20px }
+.dash-head .who { display: flex; align-items: center; gap: 16px }
+.dash-head .avatar { width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 18px }
+.dash-head h1 { font-size: 32px; margin: 0; line-height: 1.2 }
+.dash-head p { margin: 2px 0 0; color: var(--muted) }
+.checklist { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px }
+.checklist li { display: grid; grid-template-columns: 30px 1fr auto; gap: 12px; align-items: center; border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; background: #fff }
+.checklist .ck { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; border: 2px solid var(--line-strong); color: var(--muted); font: 700 12px var(--mono) }
+.checklist li.done .ck { background: var(--green); border-color: var(--green); color: #fff }
+.checklist li.current { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft) }
+.checklist li.current .ck { border-color: var(--brand); color: var(--brand) }
+.checklist strong { display: block; font-size: 13px }
+.checklist small { color: var(--muted); font-size: 12px }
+.team-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 14px }
+.feed { list-style: none; margin: 0; padding: 0; display: grid; gap: 0 }
+.feed li { display: grid; grid-template-columns: 1fr auto; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 12px }
+.feed li:last-child { border-bottom: 0 }
+.user-menu { position: relative }
+.user-menu .menu { position: absolute; right: 0; top: calc(100% + 8px); background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 16px 40px #2c2b3220; min-width: 260px; padding: 8px; z-index: 40 }
+.user-menu .menu-head { padding: 10px 12px; border-bottom: 1px solid var(--line); margin-bottom: 6px }
+.user-menu .menu-head strong { display: block }
+.user-menu .menu-head small { color: var(--muted); font-size: 12px }
+.user-menu .menu button, .user-menu .menu a { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; background: none; padding: 9px 12px; border-radius: 8px; font-size: 13px; text-align: left }
+.user-menu .menu button:hover, .user-menu .menu a:hover { background: var(--subtle); color: var(--brand) }
+.user-menu .menu svg { width: 16px; height: 16px }
+@media (max-width: 991px) { .login-shell { grid-template-columns: 1fr } .login-aside { min-height: auto } .login-main { max-height: none } .role-cards { grid-template-columns: 1fr } }
+.avatar { width: 40px; height: 40px; border-radius: 50%; display: inline-grid; place-items: center; color: #fff; font-weight: 800; font-size: 13px; flex-shrink: 0; background: var(--ink); letter-spacing: .02em }

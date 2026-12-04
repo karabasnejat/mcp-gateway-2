@@ -31,11 +31,11 @@ APPROVED = {
 }
 
 APPLICATIONS = [
-    {"name": "genai-studio", "display_name": "GenAI Studio", "owner_team": "ai-platform",
+    {"name": "genai-studio", "display_name": "GenAI Studio", "owner_team": "genai-studio-team",
      "description": "Kurum içi agent geliştirme stüdyosu.",
      "grants": {"customer-management": ["get_customer_profile", "search_customers", "list_accounts"],
                 "credit-management": ["get_credit_history"], "document-management": ["*"]}},
-    {"name": "akbankgpt", "display_name": "AkbankGPT", "owner_team": "ai-platform",
+    {"name": "akbankgpt", "display_name": "AkbankGPT", "owner_team": "genai-studio-team",
      "description": "Çalışan asistanı.", "grants": {"document-management": ["search_documents"]}},
     {"name": "credit-agent", "display_name": "Credit Agent", "owner_team": "credit-team",
      "description": "Kredi değerlendirme agent'ı.",

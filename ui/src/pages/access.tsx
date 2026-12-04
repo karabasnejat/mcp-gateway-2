@@ -19,6 +19,7 @@ export function AccessManagement() {
 
   return (
     <div className="stack">
+      <AccessRequestsPanel />
       <div className="repo-grid">
         {apps.map((a) => {
           const count = Object.values(a.grants).reduce((n, t) => n + t.length, 0)
@@ -116,5 +117,107 @@ function CreateApp({ open, onClose }: { open: boolean; onClose: () => void }) {
         </div>
       </div>
     </Dialog>
+  )
+}
+
+/** Erişim talepleri: uygulama sahibi talep eder, platform yöneticisi karar verir (talep eden karar veremez). */
+export function AccessRequestsPanel({ only, title = "Erişim talepleri" }: { only?: "mine" | "pending"; title?: string }) {
+  const { accessRequests, apps, me, run } = useStore()
+  const [notes, setNotes] = useState<Record<number, string>>({})
+  const admin = !!me?.is_admin
+  const rows = accessRequests.filter((r) =>
+    only === "pending" ? r.status === "pending" : only === "mine" ? (me?.apps_owned ?? []).includes(r.app) : true)
+  const appName = (a: string) => apps.find((x) => x.name === a)?.display_name ?? a
+  return (
+    <div className="card">
+      <div className="card-head">
+        <div><h2>{title}</h2><p>Uygulama sahibi talep eder · platform yöneticisi onaylar · onayda grant oluşur ve hemen etkilidir</p></div>
+        <span className="badge info">{rows.filter((r) => r.status === "pending").length} bekliyor</span>
+      </div>
+      <div className="table-wrap">
+        <table className="grid">
+          <thead><tr><th>#</th><th>Uygulama</th><th>Araç</th><th>Gerekçe</th><th>Talep eden</th><th>Durum</th><th /></tr></thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.id}>
+                <td className="mono">#{r.id}</td>
+                <td>{appName(r.app)}</td>
+                <td className="mono">{r.server}.{r.tool === "*" ? "*" : r.tool}</td>
+                <td className="muted" style={{ maxWidth: 280 }}>{r.reason || "—"}</td>
+                <td className="mono">{r.requested_by}</td>
+                <td>
+                  <Badge kind={r.status === "approved" ? "ok" : r.status === "rejected" ? "brand" : "info"}>
+                    {r.status === "approved" ? "Onaylandı" : r.status === "rejected" ? "Reddedildi" : "Bekliyor"}
+                  </Badge>
+                  {r.decided_by && <div className="muted" style={{ fontSize: 11 }}>{r.decided_by}{r.decision_note ? ` · ${r.decision_note}` : ""}</div>}
+                </td>
+                <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                  {r.status === "pending" && admin && (
+                    <div className="btn-row" style={{ justifyContent: "flex-end" }}>
+                      <input className="input" style={{ width: 150, padding: "6px 10px" }} placeholder="Not"
+                        value={notes[r.id] ?? ""} onChange={(e) => setNotes({ ...notes, [r.id]: e.target.value })} />
+                      <button className="outline small" disabled={r.requested_by === me?.sub}
+                        onClick={() => run(() => api.decideAccess(r.id, false, notes[r.id]), `Talep #${r.id} reddedildi`)}>Reddet</button>
+                      <button className="primary small" disabled={r.requested_by === me?.sub}
+                        title={r.requested_by === me?.sub ? "Kendi talebine karar veremezsin" : ""}
+                        onClick={() => run(() => api.decideAccess(r.id, true, notes[r.id]), `Talep #${r.id} onaylandı, grant oluşturuldu`)}>Onayla</button>
+                    </div>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {!rows.length && <div style={{ padding: 16 }}><p className="muted" style={{ margin: 0 }}>Talep yok.</p></div>}
+      </div>
+    </div>
+  )
+}
+
+export function RequestAccessForm() {
+  const { apps, tools, me, run } = useStore()
+  const mine = apps.filter((a) => me?.is_admin || (me?.apps_owned ?? []).includes(a.name))
+  const published = tools.filter((t) => t.status === "published")
+  const servers = [...new Set(published.map((t) => t.server))]
+  const [app, setApp] = useState(mine[0]?.name ?? "")
+  const [server, setServer] = useState("")
+  const [tool, setTool] = useState("*")
+  const [reason, setReason] = useState("")
+  const a = mine.find((x) => x.name === (app || mine[0]?.name))
+  const granted = (s: string, t: string) => (a?.grants[s] ?? []).some((g) => g === "*" || g === t)
+  return (
+    <div className="card">
+      <div className="card-head"><div><h2>Erişim iste</h2><p>Yalnızca yayındaki araçlar listelenir. Onaylanınca uygulamanın agent'ları aracı çağırabilir.</p></div></div>
+      {!mine.length ? <p className="muted">Sahibi olduğun bir uygulama yok.</p> : (
+        <div className="form">
+          <div className="form-row">
+            <div><label className="field-label">Uygulama</label>
+              <select className="select input" value={a?.name ?? ""} onChange={(e) => setApp(e.target.value)}>
+                {mine.map((x) => <option key={x.name} value={x.name}>{x.display_name}</option>)}
+              </select></div>
+            <div><label className="field-label">Sunucu</label>
+              <select className="select input" value={server} onChange={(e) => { setServer(e.target.value); setTool("*") }}>
+                <option value="">Seç…</option>{servers.map((s) => <option key={s}>{s}</option>)}
+              </select></div>
+          </div>
+          <div><label className="field-label">Araç</label>
+            <select className="select input" value={tool} onChange={(e) => setTool(e.target.value)} disabled={!server}>
+              <option value="*">Sunucunun tüm araçları (*)</option>
+              {published.filter((t) => t.server === server).map((t) => (
+                <option key={t.name} value={t.name} disabled={granted(server, t.name)}>{t.name}{granted(server, t.name) ? " · zaten izinli" : ""}</option>
+              ))}
+            </select></div>
+          <div><label className="field-label">İş gerekçesi</label>
+            <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="ör. Kart asistanı müşterinin kartlarını listeler" /></div>
+          <div className="btn-row">
+            <button className="primary" disabled={!server || !reason.trim()}
+              onClick={async () => {
+                if (await run(() => api.requestAccess({ app: a!.name, server, tool, reason }), "Erişim talebi gönderildi; platform ekibinin onayı bekleniyor"))
+                  setReason("")
+              }}>Talep gönder</button>
+          </div>
+        </div>
+      )}
+    </div>
   )
 }

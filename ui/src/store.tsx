@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react"
 import {
   api, ApiError, getPersonaKey, getToken, setPersonaKey, setToken,
-  type Application, type CatalogTool, type Changes, type Health, type Me, type Persona, type Release, type Server,
+  type AccessRequest, type Application, type CatalogTool, type Team, type Changes, type Health, type Me, type Persona, type Release, type Server,
 } from "@/api"
 
 type ToastMsg = { id: number; text: string; kind: "info" | "error" }
@@ -16,6 +16,8 @@ export type Store = {
   releases: Release[]
   apps: Application[]
   health: Health | null
+  teams: Team[]
+  accessRequests: AccessRequest[]
   loading: boolean
   offline: boolean
   toastMsg: ToastMsg | null
@@ -51,6 +53,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [releases, setReleases] = useState<Release[]>([])
   const [apps, setApps] = useState<Application[]>([])
   const [health, setHealth] = useState<Health | null>(null)
+  const [teams, setTeams] = useState<Team[]>([])
+  const [accessRequests, setAccessRequests] = useState<AccessRequest[]>([])
   const [loading, setLoading] = useState(true)
   const [offline, setOffline] = useState(false)
   const [toastMsg, setToast] = useState<ToastMsg | null>(null)
@@ -64,10 +68,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(async () => {
     try {
-      const [s, t, c, r, a, h] = await Promise.all([
+      const [s, t, c, r, a, h, tm, ar] = await Promise.all([
         api.servers(), api.tools(), api.changes(), api.releases(), api.applications(), api.health().catch(() => null),
+        api.teams(), api.accessRequests(),
       ])
-      setServers(s); setTools(t); setChanges(c); setReleases(r); setApps(a); setHealth(h)
+      setServers(s); setTools(t); setChanges(c); setReleases(r); setApps(a); setHealth(h); setTeams(tm); setAccessRequests(ar)
       setOffline(false)
     } catch {
       setOffline(true) // registry yeniden başlıyor olabilir; bir sonraki turda tekrar denenir
@@ -112,7 +117,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setPersonaKey(key)
     setPKey(key)
     setMe(await api.me())
-    notify(`Kimlik değişti: ${key}`)
+    notify("Giriş yapıldı")
   }, [notify])
 
   const signOut = useCallback(() => {
@@ -142,10 +147,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const persona = personas.find((p) => p.key === personaKey) ?? null
 
   const value = useMemo<Store>(() => ({
-    me, persona, personas, servers, tools, changes, releases, apps, health, loading, offline, toastMsg,
+    me, persona, personas, servers, tools, changes, releases, apps, health, teams, accessRequests, loading, offline, toastMsg,
     refresh, switchPersona, signOut, notify, dismissToast: () => setToast(null),
     canManage, canDecide, ownerOf, canApprove, personaOpen, setPersonaOpen, run,
-  }), [me, persona, personas, servers, tools, changes, releases, apps, health, loading, offline, toastMsg,
+  }), [me, persona, personas, servers, tools, changes, releases, apps, health, teams, accessRequests, loading, offline, toastMsg,
     refresh, switchPersona, signOut, notify, canManage, canDecide, ownerOf, canApprove, personaOpen, run])
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>

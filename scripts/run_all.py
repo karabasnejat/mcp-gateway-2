@@ -31,6 +31,9 @@ SERVICES = [
     ("customer-http", uvicorn("mocks.customer_http.app:app", 8103), ("http", 8103)),
     ("credit-tchan", [sys.executable, "-m", "mocks.credit_tchannel.server", "--port", "8104"], ("tcp", 8104)),
     ("document-mcpfx", [sys.executable, "-m", "mocks.document_native.server", "--port", "8203"], ("tcp", 8203)),
+    # Kataloğa girmemiş ekip servisleri: ekipler portaldan kendileri kaydeder
+    ("cards-http", uvicorn("mocks.cards_http.app:app", 8105), ("http", 8105)),
+    ("fx-native", [sys.executable, "-m", "mocks.fx_native.server", "--port", "8204"], ("tcp", 8204)),
     # Uber referans senaryosu backend'leri
     ("users-http", uvicorn("mocks.users_http.app:app", 8101), ("http", 8101)),
     ("trips-grpc", [sys.executable, "-m", "mocks.trips_grpc.server", "--port", "50051"], ("tcp", 50051)),

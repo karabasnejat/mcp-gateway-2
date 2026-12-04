@@ -41,6 +41,7 @@ HTTP_PORT = int(os.environ.get("MUTTLEY_HTTP_PORT", "8300"))
 GRPC_PORT = int(os.environ.get("MUTTLEY_GRPC_PORT", "8301"))
 TCHANNEL_PORT = int(os.environ.get("MUTTLEY_TCHANNEL_PORT", "8302"))
 MESH_KINDS = {"http", "grpc", "tchannel"}
+REGISTRY_URL = os.environ.get("REGISTRY_URL", "http://127.0.0.1:8002")
 _ENV = re.compile(r"\$\{(\w+)(?::-([^}]*))?\}")
 
 
@@ -50,6 +51,8 @@ class Routes:
     def __init__(self) -> None:
         self._mtime = 0.0
         self.table: dict[str, tuple[str, str]] = {}
+        # Ekiplerin portaldan kaydettiği (katalogda olmayan) servisler: registry'den 3 sn'de bir öğrenilir
+        self.registered: dict[str, tuple[str, str]] = {}
         self.stats: Counter = Counter()
         self.errors: Counter = Counter()
         self.started = time.time()
@@ -69,7 +72,7 @@ class Routes:
 
     def resolve(self, service: str, kind: str) -> str | None:
         self._load()
-        hit = self.table.get(service)
+        hit = self.table.get(service) or self.registered.get(service)
         if hit is None or hit[0] != kind:
             self.errors[(service, kind)] += 1
             return None
@@ -78,6 +81,22 @@ class Routes:
 
 
 routes = Routes()
+
+
+async def _discover_registered() -> None:
+    """Service discovery: registry'ye elle kaydedilmiş IDL-backed servisleri yönlendirme tablosuna ekler."""
+    while True:
+        try:
+            r = await _client.get(f"{REGISTRY_URL}/v1/servers", timeout=3)
+            r.raise_for_status()
+            new = {s["name"]: (s["kind"], s["upstream"]) for s in r.json()
+                   if s.get("source") == "manual" and s["kind"] in MESH_KINDS}
+            if new != routes.registered:
+                log.info("registered services: %s", ", ".join(f"{k}->{v[1]}" for k, v in new.items()) or "none")
+            routes.registered = new
+        except (httpx.HTTPError, ValueError):
+            pass
+        await asyncio.sleep(3)
 
 # ---------------------------------------------------------------- HTTP
 
@@ -96,7 +115,9 @@ def debug_routes() -> dict:
     routes._load()
     return {
         "listeners": {"http": HTTP_PORT, "grpc": GRPC_PORT, "tchannel": TCHANNEL_PORT},
-        "routes": [{"service": k, "protocol": v[0], "upstream": v[1]} for k, v in sorted(routes.table.items())],
+        "routes": [{"service": k, "protocol": v[0], "upstream": v[1], "source": "catalog"} for k, v in sorted(routes.table.items())]
+                  + [{"service": k, "protocol": v[0], "upstream": v[1], "source": "registry"}
+                     for k, v in sorted(routes.registered.items()) if k not in routes.table],
         "requests": [{"service": s, "protocol": k, "count": n} for (s, k), n in sorted(routes.stats.items())],
         "errors": [{"service": s, "protocol": k, "count": n} for (s, k), n in sorted(routes.errors.items())],
         "uptime_seconds": round(time.time() - routes.started),
@@ -197,11 +218,13 @@ async def main() -> None:
     gserver.add_insecure_port(f"0.0.0.0:{GRPC_PORT}")
     await gserver.start()
     tserver = await asyncio.start_server(_tchannel_conn, "0.0.0.0", TCHANNEL_PORT)
+    discovery = asyncio.create_task(_discover_registered())
     log.info("listening: http :%d, grpc :%d, tchannel :%d", HTTP_PORT, GRPC_PORT, TCHANNEL_PORT)
     server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=HTTP_PORT, log_level="warning"))
     try:
         await server.serve()
     finally:
+        discovery.cancel()
         tserver.close()
         await gserver.stop(1)
         await _client.aclose()

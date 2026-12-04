@@ -27,7 +27,8 @@ from mcpgw.common import settings
 from mcpgw.common.models import Policy, ServerKind
 from mcpgw.registry import authz
 from mcpgw.registry.authz import principal
-from mcpgw.common.personas import BY_KEY, token_request
+from mcpgw.common.personas import BY_KEY, BY_SUB, TEAMS, token_request
+from mcpgw.registry.db import Application, Grant
 from mcpgw.registry.access import apps_for_server
 from mcpgw.registry.access import router as access_router
 from mcpgw.registry.console import router as console_router
@@ -67,16 +68,19 @@ class ServerUpsert(BaseModel):
 
 
 class RegisterIn(BaseModel):
-    """UI/API'den elle MCP sunucusu kaydı (native ya da 3P)."""
+    """UI/API'den elle sunucu kaydı: ekibin REST servisi (OpenAPI), native MCP ya da 3P MCP sunucusu."""
 
     name: str = Field(pattern=NAME_PATTERN)
-    kind: Literal["native", "thirdparty"]
-    upstream: str = Field(pattern=r"^https?://")
+    kind: Literal["http", "native", "thirdparty"]
+    upstream: str = Field(pattern=r"^https?://")  # http: servis taban adresi, MCP: /mcp endpoint'i
     owner_team: str
     description: str = ""
     tier: int = Field(default=3, ge=0, le=5)
+    openapi_url: str | None = Field(default=None, pattern=r"^https?://")  # http: varsayılan <upstream>/openapi.json
     audience: str | None = None  # thirdparty için token exchange audience'ı
     allowed_groups: list[str] | None = None  # varsayılan: yalnızca owner_team
+    # True: kayıtlı uygulamaların agent'ları da (Erişim yönetimindeki grant'lerle sınırlı) çağırabilir
+    allow_apps: bool = False
 
 
 class ToolUpsert(BaseModel):
@@ -106,6 +110,7 @@ def _server_out(s: Session, srv: Server, *, include_config: bool = False) -> dic
     if not include_config:
         out["config_keys"] = sorted(srv.config or {})  # base64 descriptor'ı listede taşımayalım
         out["audience"] = (srv.config or {}).get("audience")
+        out["openapi_url"] = (srv.config or {}).get("openapi_url")
         out["idl_hash"] = (srv.config or {}).get("idl_hash") or (srv.config or {}).get("descriptor_hash")
     live = live_release(s)
     out["live"] = any(x["name"] == srv.name for x in live.snapshot.get("servers", []))
@@ -154,8 +159,17 @@ def owner_only_policy(teams: list[str]) -> dict:
 # ---------- kimlik ----------
 
 @app.get("/v1/me")
-def me(claims: dict = Depends(principal)) -> dict:
-    return authz.capabilities(claims)
+def me(claims: dict = Depends(principal), s: Session = Depends(db)) -> dict:
+    caps = authz.capabilities(claims)
+    g = authz.groups(claims)
+    caps["apps_owned"] = sorted(a.name for a in s.exec(select(Application)).all() if a.owner_team in g)
+    service_teams = [t for t in caps["teams"] if TEAMS.get(t, {}).get("kind") != "consumer"]
+    if caps["apps_owned"] and not caps["is_admin"] and not caps["is_owner"] and not service_teams:
+        caps["role"] = "app_owner"  # tüketici ekip: araç sahibi değil, uygulama sahibi
+    p = BY_SUB.get(claims["sub"])
+    caps["name"], caps["title"] = (p["name"], p["title"]) if p else (claims["sub"], "")
+    caps["team_names"] = {t: TEAMS[t]["name"] for t in caps["teams"] + [x for x in g if x in TEAMS] if t in TEAMS}
+    return caps
 
 
 class DevLoginIn(BaseModel):
@@ -215,13 +229,44 @@ def register_server(body: RegisterIn, claims: dict = Depends(principal), s: Sess
         raise HTTPException(409, f"server '{body.name}' already exists")
     if body.kind == "thirdparty" and not body.audience:
         raise HTTPException(422, "thirdparty servers need an 'audience' for token exchange")
-    srv = Server(name=body.name, kind=body.kind, upstream=body.upstream, description=body.description,
-                 owner_team=body.owner_team, source="manual", created_by=claims["sub"], tier=body.tier,
-                 config={"audience": body.audience} if body.audience else {},
-                 policy=owner_only_policy(body.allowed_groups or [body.owner_team]))
+    config: dict[str, Any] = {}
+    if body.audience:
+        config["audience"] = body.audience
+    if body.kind == "http":
+        config["openapi_url"] = body.openapi_url or body.upstream.rstrip("/") + "/openapi.json"
+    policy = owner_only_policy(body.allowed_groups or [body.owner_team])
+    if body.allow_apps:
+        policy["allow"].append({"actor_types": ["agent"], "has_app": True})
+    srv = Server(name=body.name, kind=body.kind, upstream=body.upstream.rstrip("/") if body.kind == "http" else body.upstream,
+                 description=body.description, owner_team=body.owner_team, source="manual", created_by=claims["sub"],
+                 tier=body.tier, config=config, policy=policy)
     audit(s, claims["sub"], "SERVER_REGISTERED", body.name, kind=body.kind, owner_team=body.owner_team)
     _save(s, srv, True)
     return _server_out(s, srv)
+
+
+@app.delete("/v1/servers/{name}", status_code=204)
+def deregister_server(name: str, claims: dict = Depends(principal), s: Session = Depends(db)) -> Response:
+    """Elle kaydedilmiş bir sunucunun kaydını siler (araçları ve grant'leriyle).
+
+    Yalnızca canlı release'te olmayan sunucular: önce taslakta kapatılıp yayından kaldırılmalıdır.
+    """
+    srv = _get_server(s, name)
+    authz.require_manage(claims, srv.owner_team, f"deregister '{name}'")
+    if srv.source != "manual":
+        raise HTTPException(409, f"'{name}' comes from the {srv.source}; it cannot be deregistered here")
+    live = live_release(s)
+    if any(x["name"] == name for x in live.snapshot.get("servers", [])):
+        raise HTTPException(409, f"'{name}' is live; disable it and publish that change first")
+    for t in s.exec(select(Tool).where(Tool.server_id == srv.id)).all():
+        s.delete(t)
+    for g in s.exec(select(Grant).where(Grant.server == name)).all():
+        s.delete(g)
+    s.delete(srv)
+    bump_version(s, "grants_version")
+    audit(s, claims["sub"], "SERVER_DEREGISTERED", name)
+    s.commit()
+    return Response(status_code=204)
 
 
 @app.put("/v1/servers/{name}")
@@ -231,6 +276,10 @@ def upsert_server(name: str, body: ServerUpsert, claims: dict = Depends(principa
     if srv is None:
         if not (authz.is_crawler(claims) or authz.is_admin(claims)):
             raise HTTPException(403, "new servers come from the catalog/heartbeat (crawler) or POST /v1/servers")
+        if body.source == "manual":
+            # elle kaydedilen sunucu yalnızca POST /v1/servers ile doğar; kaydı silinmişse crawler'ın
+            # eski bir listeye dayanarak onu yeniden yaratmasına izin verme
+            raise HTTPException(404, f"manually registered server '{name}' no longer exists")
         if name in RESERVED:
             raise HTTPException(422, f"'{name}' is a reserved name")
         srv = Server(name=name, created_by=claims["sub"], **body.model_dump())

@@ -49,6 +49,18 @@ services:
     ports: ["8203:8203"]
     depends_on: [registry]
 
+  # Kataloğa girmemiş ekip servisleri: demoda ekipler portaldan kaydeder
+  # (compose ağında adres: http://cards-http:8105 ve http://fx-native:8204/mcp)
+  cards-http:
+    <<: *app
+    command: uvicorn mocks.cards_http.app:app --host 0.0.0.0 --port 8105
+    ports: ["8105:8105"]
+
+  fx-native:
+    <<: *app
+    command: python -m mocks.fx_native.server --port 8204
+    ports: ["8204:8204"]
+
   # ---------------------------------------------------------------- Uber referans senaryosu
   users-http:
     <<: *app

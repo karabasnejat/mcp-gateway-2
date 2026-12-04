@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from sqlmodel import Session, select
 
 from mcpgw.common import settings
-from mcpgw.common.personas import BY_KEY, PERSONAS, token_request
+from mcpgw.common.personas import BY_KEY, PERSONAS, TEAMS, token_request
 from mcpgw.registry.access import grants_by_app
 from mcpgw.registry.db import AuditEvent, DiscoveryRun, Release, Server, Tool, _now, engine, get_meta
 from mcpgw.registry.diff import snapshot_diff
@@ -66,8 +66,9 @@ def list_tools(s: Session = Depends(db)) -> list[dict]:
     for srv in s.exec(select(Server).order_by(Server.name)).all():
         for t in s.exec(select(Tool).where(Tool.server_id == srv.id).order_by(Tool.name)).all():
             key = (srv.name, t.name)
+            # sunucu taslakta kapalıyken açılan araç snapshot'a girmez ama yine de bir taslaktır
             status = ("pending" if key in pending else "draft" if key in changed
-                      else "published" if key in live_tools else "disabled")
+                      else "published" if key in live_tools else "draft" if t.enabled else "disabled")
             apps = sorted(a for a, servers in grants.items()
                           if "*" in servers.get(srv.name, []) or t.name in servers.get(srv.name, []))
             out.append({
@@ -85,6 +86,21 @@ def list_tools(s: Session = Depends(db)) -> list[dict]:
 @router.get("/v1/personas")
 def personas() -> list[dict]:
     return PERSONAS if settings.REGISTRY_DEV_LOGIN else []
+
+
+@router.get("/v1/teams")
+def teams(s: Session = Depends(db)) -> list[dict]:
+    """Ekipler: sahip oldukları sunucular, araçlar ve üyeleri (demo kimliklerinden)."""
+    servers = s.exec(select(Server)).all()
+    out = []
+    for key, t in TEAMS.items():
+        own = [x for x in servers if x.owner_team == key]
+        tools = [tl for x in own for tl in s.exec(select(Tool).where(Tool.server_id == x.id)).all()]
+        out.append({"key": key, **t, "servers": sorted(x.name for x in own),
+                    "tools": len(tools), "tools_enabled": sum(1 for tl in tools if tl.enabled),
+                    "members": [{"key": p["key"], "name": p["name"], "title": p["title"], "role": p["role"]}
+                                for p in PERSONAS if p["team"] == key and p["actor_type"] == "human"]})
+    return out
 
 
 async def _persona_token(client: httpx.AsyncClient, key: str) -> str:
